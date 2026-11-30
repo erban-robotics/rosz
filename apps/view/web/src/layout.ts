@@ -6,16 +6,19 @@
  * 图层开关同一份, 存 localStorage, 下次打开仍在), 不动布局树, 人拖过的面板不复位. rosz-ui 没有 "往视图加绑定" 的对外入口,
  * 这里按它的约定 (本地布局叠在默认布局的序列化 `base` 上) 写; 包里有了入口后改用.
  *
- * 首次打开 (本地还没有布局) 时自动选一路彩色与一路深度, 不一下订阅全部图像.
+ * 首次打开 (本地还没有布局) 时自动选一路彩色与一路深度, 不一下订阅全部图像; 后端给了默认布局 (`--layout`, 见 startup.ts) 则用它.
+ * 它只作为本地布局存下, 不换掉 `base`: 换了 `base`, 人以前存的布局就都作废了.
  *
  * 面板的拖动, 缩放, 关 tab 由 rosz-ui 的视图组装存进同一份本地布局. 两处补它的缺:
  * - 人关掉了图像或消息树 tab 后再点话题: 视图表里还有它, 布局树里没了, 点了看不见. 此时把该视图放回布局树 (右侧新开一栏),
  *   并让视图组装重挂 ([`useLayoutEpoch`]) 读到新布局树
- * - "恢复默认布局" 清掉整份本地布局, 已加的话题一并没了: 清掉时把各视图按名加的话题放回默认布局 (只复位面板排布)
+ * - "恢复默认布局" 清掉整份本地布局, 已加的话题一并没了: 清掉时把各视图按名加的话题放回默认布局里的同一视图 (只复位面板排布).
+ *   给了 `--layout` 时恢复成它
  */
 import {
   type ChannelInfo,
   type LayerBinding,
+  type LayoutDescription,
   type LayoutNode,
   parseLayoutDescription,
   referencedViews,
@@ -52,6 +55,9 @@ const base = parsed.description
 const BASE_KEY = JSON.stringify(base)
 
 type Views = Record<string, ViewSpec>
+
+// 首次打开与 "恢复默认布局" 用的布局: 给了 `--layout` 即它, 否则为 base
+let initial: LayoutDescription = base
 
 function currentViews(): Views {
   const local = useLayoutStore.getState().localLayouts[LAYOUT_SCOPE]
@@ -138,16 +144,30 @@ export function useBoundTopics() {
   return { images: names(IMAGE_VIEW), messages: names(MESSAGE_VIEW) }
 }
 
+/** 本地存过布局 (叠在旧版默认布局上的也算) */
+export function hasStoredLayout() {
+  return LAYOUT_SCOPE in useLayoutStore.getState().localLayouts
+}
+
+/** 设 `--layout` 给的面板布局; `isFirstOpen` 时即用它, 否则只作 "恢复默认布局" 的目标 */
+export function setInitialLayout(description: LayoutDescription, isFirstOpen: boolean) {
+  initial = description
+  if (isFirstOpen) saveViews(initial.views, initial.layout)
+}
+
 // "恢复默认布局" 清掉本地布局时, 把按名加的话题放回默认布局的各视图 (面板排布, 图层开关照样复位)
 useLayoutStore.subscribe((state, previous) => {
   const before = previous.localLayouts[LAYOUT_SCOPE]
   if (state.localLayouts[LAYOUT_SCOPE] || before?.base !== BASE_KEY) return
-  const views: Views = { ...base.views }
-  for (const [id, view] of Object.entries(base.views)) {
-    const named = (before.views[id]?.layers ?? []).filter((binding) => binding.name)
+  const views: Views = { ...initial.views }
+  for (const [id, view] of Object.entries(initial.views)) {
+    const known = boundNames(view)
+    const named = (before.views[id]?.layers ?? []).filter((binding) => binding.name && !known.includes(binding.name))
     if (named.length > 0) views[id] = { ...view, layers: [...view.layers, ...named] } as ViewSpec
   }
-  saveViews(views, null)
+  saveViews(views, initial === base ? null : initial.layout)
+  // 按钮随后会把当前的视图组装设成 base, 重挂才会读到这里存下的
+  if (initial !== base) remount()
 })
 
 // 越像 "对齐到彩色的深度 / 压缩彩色" 分越高; 不认识的插件格式 (theora, zstd_image_transport) 不加分

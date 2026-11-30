@@ -57,7 +57,8 @@ type Decoded = { tree: Record<string, unknown> }
 
 export type ConnectionStatus = 'connecting' | 'open' | 'closed'
 
-export type Viewer = { dataSource: DataSource; drops: DropTally }
+/** `layout` 为后端 `--layout` 文件的内容, 没给为 null */
+export type Viewer = { dataSource: DataSource; drops: DropTally; layout: unknown }
 
 /**
  * 通道目录的一项: id 用话题名 (同名话题换类型时后端给新通道号, 目录里覆盖同一项). `role` 为首帧定的图像角色,
@@ -188,7 +189,7 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
       case 'serverInfo': {
         const metadata = (message.metadata ?? {}) as { startTime?: string }
         zero = BigInt(metadata.startTime ?? '0')
-        onReady({ dataSource: { state, zero }, drops })
+        onReady({ dataSource: { state, zero }, drops, layout: message.layout ?? null })
         break
       }
       case 'advertise': {

@@ -40,11 +40,11 @@ rosz stats /joint_states --seconds 3
 rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 rosz view
 ```
 
-本机起 HTTP + WebSocket 服务 (只听 127.0.0.1, 默认端口 7450, 被占用时随机; `--port` 指定), 以 Chromium 系浏览器的 `--app` 独立窗口打开: 按 xdg 默认浏览器, 再扫 PATH 找 Chrome / Chromium / Edge / Brave / Vivaldi / Deepin 浏览器, 浏览器配置用独立目录 `~/.local/share/rosz/browser-profile`; 都没有则在默认浏览器开标签页. 关窗即退出 (浏览器子进程退出, 或 WebSocket 全断超过 5 秒), Ctrl+C 同时关窗. `--no-open` 只打印地址不开窗口.
+本机起 HTTP + WebSocket 服务 (默认只听 127.0.0.1, 端口 7450, 被占用时随机; `--port` 指定), 以 Chromium 系浏览器的 `--app` 独立窗口打开: 按 xdg 默认浏览器, 再扫 PATH 找 Chrome / Chromium / Edge / Brave / Vivaldi / Deepin 浏览器, 浏览器配置用独立目录 `~/.local/share/rosz/browser-profile`; 都没有则在默认浏览器开标签页. 关窗即退出 (浏览器子进程退出, 或 WebSocket 全断超过 5 秒), Ctrl+C 同时关窗. `--no-open` 只打印地址不开窗口, 页面全关掉也不退出.
 
 界面: 左侧话题树 (按命名空间折叠, 已订阅的显示频率, 解不了的类型变灰, transient_local 标 "静态"), 右侧面板区 (图像面板与消息树面板, 可拖动调整, "添加视图" 可加别的面板), 其右的 3D 面板与其下的曲线区. 面板要看哪些话题才订阅哪些:
 
-- 点话题树里的话题 (或 Ctrl+K 按话题名与类型搜索, 空格分开多个词, 回车) 即加进面板, 再点移出. 图像话题进图像面板, 多路并排; 其余进消息树面板, 能解的另在曲线区列出数值字段, 点字段画最近 10 秒的曲线. 加了哪些, 面板的拖动排布与曲线所选字段都存在浏览器本地 (固定端口 7450 同源才保留), 下次打开仍在; 首次打开自动挑一路彩色, 一路深度. 关掉了图像或消息树面板后再点话题, 面板在右侧重新打开; "恢复默认布局" 只复位排布, 不清已加的话题
+- 点话题树里的话题 (或 Ctrl+K 按话题名与类型搜索, 空格分开多个词, 回车) 即加进面板, 再点移出. 图像话题进图像面板, 多路并排; 其余进消息树面板, 能解的另在曲线区列出数值字段, 点字段画最近 10 秒的曲线. 加了哪些, 面板的拖动排布与曲线所选字段都存在浏览器本地 (固定端口 7450 同源才保留), 下次打开仍在; 首次打开自动挑一路彩色, 一路深度 (给了 `--layout` 就不挑). 关掉了图像或消息树面板后再点话题, 面板在右侧重新打开; "恢复默认布局" 只复位排布, 不清已加的话题 (默认布局里没有的面板除外)
 - 图像: `CompressedImage` 的 JPEG / PNG 彩色, `16UC1; zstd` 与 `16UC1; compressedDepth` 深度 (伪彩色, 悬停显示该点毫米值); 原始 `Image` 的 `rgb8` `bgr8` `rgba8` `bgra8` `mono8` 彩色与 `16UC1` `mono16` `32FC1` 深度. 不支持的格式 (如 zstd_image_transport 的 `zstd`) 与空数据整路变灰, 面板上写明原因
 - 无定义的类型变灰, 消息树里只显示名称, 类型与原因
 - 3D: `TFMessage` (`/tf` `/tf_static` 等) 与 `PointCloud2` 话题点进 3D 面板 (没选过时默认全部 TF 话题). 面板为 rosz-ui 的 3D 场景 (与 ADP 回放同一套): 坐标系画成坐标轴, 名字与指向父坐标系的连线; 点云按其 frame 经 TF 树换算后画点 (有 `rgb` 字段时带色, 超过 20 万点等间隔抽取). 一切换算到 "基座标系" (默认最大那棵 TF 树的根, 可选); TF 取各边最新的一条, 不按点云时间戳插值. 只要 3D 面板开着就订阅全部 TF 话题 (点云换算要用). 视角只在打开或换了话题, 基座标系时取景一次, 数据更新不复位 ("重新取景" 可手动再取). 浏览器拿不到 WebGL 时只在 3D 面板内提示. 不显示机器人模型
@@ -53,6 +53,30 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
   - `Path`, `PolygonStamped` (折线), `PoseStamped` (箭头), `PoseWithCovarianceStamped` (箭头加 xy 平面的 95% 置信椭圆, xy 协方差全 0 不画椭圆). 话题行尾的 "数值" 另把它加进消息树与曲线
   - `MarkerArray` 的 SPHERE, LINE_STRIP, ARROW: 按 ns 与 id 累积, 支持 DELETE, DELETEALL 与 lifetime (按接收时刻算, 有新消息到才会走到期); 其余类型不画并标出个数
 - transient_local 话题 (如 `/tf_static`) 订阅时先取各发布端缓存的历史 (rmw_zenoh 的 AdvancedPublisher 缓存, 深度为发布端 QoS 的 history depth), 所以晚于发布打开查看器也看得到; 同一话题的发布端 durability 不一时, 有一个 transient_local 即按 transient_local 订阅. 从未发布过的 transient_local 话题 (如没有过目标的 action `_action/status`) 自然取不到
+
+### 常驻与局域网访问
+
+```bash
+rosz view --no-open --listen 192.168.1.10 --port 7450 --layout layout.json   # 别的电脑打开 http://192.168.1.10:7450
+```
+
+- `--listen` 给监听的 IP (`0.0.0.0` 为全部网卡). 服务没有登录, 连得上这个地址的人都能看 router 上的全部话题; 目前只读, 不能发布也不能调服务. 传输是明文 HTTP, 不要对公网开放. 常驻时把 `--port` 写明, 免得端口被占用后换成随机的
+- 用 IP 或 `localhost` 打开, 用域名 (含 `.local`) 打开会被拒绝. 来自其他网页的 WebSocket 连接也拒绝. 两条检查 (见 `apps/view/src/access.rs`) 防的是别的网站借用户的浏览器连进来, 不是访问控制, 默认只听本机时也生效
+- 没人打开页面时只发现话题, 不订阅. 关掉页面即退订; 电脑断网或休眠时没有回应, 一分钟内也会断开并退订, 回来后刷新页面
+- `--layout` 给首次打开的默认布局, 也是 "恢复默认布局" 恢复成的排布. 首次打开指这个浏览器在这个地址上既没存过布局, 也没选过 3D 话题; 用过即存在浏览器里, 以后改文件不影响它. 文件在启动时读一次, 不是 JSON 就报错退出, 内容有误则在页面顶上提示并且不用
+
+```json
+{
+  "panels": {
+    "version": 1,
+    "views": { "message": { "type": "message", "layers": [{ "kind": "message", "name": "/odom" }] } },
+    "layout": { "type": "tabs", "views": ["message"] }
+  },
+  "scene3d": { "topics": ["/map", "/plan", "/tf"], "frame": "map", "share": 0.8 }
+}
+```
+
+`panels` 为面板区的布局描述 (schema 见 `packages/rosz-ui/src/views/catalog.ts`), 点话题树会把话题加进 id 为 `image` (图像) 与 `message` (消息树) 的视图. `scene3d` 为右侧的 3D 面板: `topics` 必填; `frame` 为优先的基座标系, 它出现前仍自动选; `share` 为 3D 面板占的宽度比例 (默认 0.4). 两项都可省.
 
 后端与前端之间为 `foxglove.websocket.v1` 的子集 (见 `apps/view/src/protocol.rs`): 后端只转原始 CDR 不解码, 数据帧带后端 PC 时钟的接收时间, 前端以它为接收时刻; 解码与渲染在前端 (共享 UI 包 rosz-ui + rosz-wasm).
 

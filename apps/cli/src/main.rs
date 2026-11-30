@@ -7,6 +7,7 @@ mod stats;
 mod topics;
 
 use std::io::IsTerminal;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -92,12 +93,18 @@ enum Command {
     },
     /// 查看器: 以浏览器独立窗口打开 (话题树 + 图像面板), 关窗即退出
     View {
-        /// 本机监听端口 (只听 127.0.0.1; 默认 7450, 被占用时随机)
+        /// 监听地址 (IP). 默认只有本机能打开; 给局域网地址 (0.0.0.0 为全部) 则能连到它的人都能打开. 没有登录, 目前只读
+        #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
+        listen: IpAddr,
+        /// 监听端口 (默认 7450, 被占用时随机)
         #[arg(long)]
         port: Option<u16>,
-        /// 不拉起浏览器, 只打印地址 (Ctrl+C 退出)
+        /// 不拉起浏览器, 只打印地址, 一直运行到 Ctrl+C
         #[arg(long)]
         no_open: bool,
+        /// 默认布局文件 (JSON), 只在浏览器首次打开时用, 不覆盖已存的布局. 给了就不再自动挑图像
+        #[arg(long)]
+        layout: Option<PathBuf>,
     },
 }
 
@@ -191,10 +198,12 @@ async fn run(cli: Cli, output: Output) -> Result<ExitCode, Failure> {
             };
             collect::run(&session, output, args).await
         }
-        Command::View { port, no_open } => rosz_view::run(session, rosz_view::Options { port, open: !no_open })
-            .await
-            .map(|()| ExitCode::SUCCESS)
-            .map_err(|e| Failure::new("view", e.to_string())),
+        Command::View { listen, port, no_open, layout } => {
+            rosz_view::run(session, rosz_view::Options { listen, port, open: !no_open, layout })
+                .await
+                .map(|()| ExitCode::SUCCESS)
+                .map_err(|e| Failure::new("view", e.to_string()))
+        }
     }
 }
 

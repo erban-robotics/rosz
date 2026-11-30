@@ -24,8 +24,9 @@ import { connect, type ConnectionStatus, type Viewer } from './adapter'
 import { Curves } from './curves'
 import { useDrops } from './drops'
 import { DEFAULT_LAYOUT, LAYOUT_SCOPE, pickDefaultImages, toggleTopic, useBoundTopics, useLayoutEpoch } from './layout'
-import { toggleSceneTopic, useSceneTopics } from './scene'
+import { loadScenePanel, toggleSceneTopic, useSceneTopics } from './scene'
 import { TopicSearch } from './search'
+import { applyStartupLayout } from './startup'
 import './style.css'
 
 const STATUS_TEXT: Record<ConnectionStatus, string> = {
@@ -74,11 +75,13 @@ function Workspace({ viewer }: { viewer: Viewer }) {
   const catalog = useCatalog(dataSource.state)
   const bound = useBoundTopics()
   const hasImage = catalog.some((channel) => channel.kind === 'image')
+  const canPickImages = hasImage && viewer.layout === null
   useEffect(() => {
-    if (!hasImage) return
+    if (!canPickImages) return
     const timer = setTimeout(() => pickDefaultImages(dataSource.state.catalog()), PICK_DELAY_MS)
     return () => clearTimeout(timer)
-  }, [hasImage, dataSource])
+  }, [canPickImages, dataSource])
+  const [scenePanel] = useState(loadScenePanel)
   const sceneTopics = useSceneTopics(catalog)
   const sceneChannels = useMemo(
     () => catalog.filter((channel) => sceneKindOf(channel) !== null && sceneTopics.includes(channel.name)),
@@ -124,7 +127,7 @@ function Workspace({ viewer }: { viewer: Viewer }) {
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex min-h-0 flex-[3] gap-2">
-            <div className="min-w-0 flex-[3]">
+            <div className="min-w-0" style={{ flex: 100 * (1 - scenePanel.share) }}>
               <ViewComposition
                 key={epoch}
                 dataSource={dataSource}
@@ -134,11 +137,11 @@ function Workspace({ viewer }: { viewer: Viewer }) {
               />
             </div>
             {sceneTopics.length > 0 && (
-              <div className="min-w-0 flex-[2]">
+              <div className="min-w-0" style={{ flex: 100 * scenePanel.share }}>
                 <PanelBoundary resetKey={sceneTopics.join('\n')}>
                   <section aria-label="3D" className="h-full rounded-md border bg-surface-1 p-1">
                     <DataSourceContext.Provider value={dataSource}>
-                      <Scene3dView channels={sceneChannels} clock={playback.clock} />
+                      <Scene3dView channels={sceneChannels} clock={playback.clock} defaultFrame={scenePanel.frame} />
                     </DataSourceContext.Provider>
                   </section>
                 </PanelBoundary>
@@ -159,13 +162,23 @@ function Workspace({ viewer }: { viewer: Viewer }) {
 function App() {
   const [viewer, setViewer] = useState<Viewer | null>(null)
   const [status, setStatus] = useState<ConnectionStatus>('connecting')
-  useEffect(() => connect(setViewer, setStatus), [])
+  const [layoutIssues, setLayoutIssues] = useState<string[]>([])
+  useEffect(() => {
+    const onReady = (next: Viewer) => {
+      if (next.layout !== null) setLayoutIssues(applyStartupLayout(next.layout))
+      setViewer(next)
+    }
+    return connect(onReady, setStatus)
+  }, [])
   return (
     <div className="flex h-full flex-col">
       {STATUS_TEXT[status] && (
         <p className={`bg-surface-2 px-2 py-1 text-xs ${status === 'closed' ? 'text-status-danger' : 'text-muted-foreground'}`}>
           {STATUS_TEXT[status]}
         </p>
+      )}
+      {layoutIssues.length > 0 && (
+        <p className="bg-surface-2 px-2 py-1 text-xs text-status-danger">--layout 的默认布局有误, 未采用: {layoutIssues.join('; ')}</p>
       )}
       {viewer && <Workspace viewer={viewer} />}
     </div>
