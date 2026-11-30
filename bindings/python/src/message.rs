@@ -82,7 +82,7 @@ fn types() -> MutexGuard<'static, Types> {
     TYPES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// 本进程加载过的全部定义 (内置与各会话追加的, 同名以后加的为准), `message_class` 从这里取.
+/// 本进程加载过的全部定义 (内置, [`add_msg_dirs`] 与各会话追加的, 同名以后加的为准), `message_class` 从这里取.
 static CATALOG: LazyLock<Mutex<Arc<Registry>>> = LazyLock::new(|| Mutex::new(Arc::new(Registry::builtin())));
 
 /// 加载目录并调 `apply`, 都成功才记进 [`CATALOG`].
@@ -95,9 +95,17 @@ pub(crate) fn load_msg_dirs(dirs: &[String], apply: impl FnOnce() -> Result<(), 
     Ok(())
 }
 
+/// 登记 `.msg` / `.srv` / `.action` 目录给 `message_class` 用, 不需要会话, 同名类型以后加的为准. 任一目录失败抛 ValueError, 都不登记.
+/// 不影响任何会话 (含之后新建的): 会话能用的类型只看它自己的 `msg_dirs` 与 `add_msg_dirs()`.
+#[pyfunction]
+fn add_msg_dirs(msg_dirs: Vec<String>) -> PyResult<()> {
+    load_msg_dirs(&msg_dirs, || Ok(()))
+}
+
 /// 消息类型的类, 用法见 README. `type_name` 为 `包/msg/类型` (或 `包/类型`), `包/srv/类型_Request`, `包/srv/类型_Response`,
 /// `包/action/类型_Goal`, `包/action/类型_Result`, `包/action/类型_Feedback`.
-/// 在本进程已加载的定义里找: 内置的, 与 `connect(msg_dirs=...)`, `session.add_msg_dirs()` 追加的 (同名以后加的为准).
+/// 在本进程已加载的定义里找: 内置的, 与 `rosz.add_msg_dirs()`, `connect(msg_dirs=...)`, `session.add_msg_dirs()` 追加的
+/// (同名以后加的为准).
 /// 定义不变时总是返回同一个类. 类型未知抛 LookupError.
 #[pyfunction]
 fn message_class(py: Python<'_>, type_name: &str) -> PyResult<Py<PyType>> {
@@ -560,5 +568,6 @@ fn to_builtin<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(add_msg_dirs, m)?)?;
     m.add_function(wrap_pyfunction!(message_class, m)?)
 }

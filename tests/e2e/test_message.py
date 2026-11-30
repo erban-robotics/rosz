@@ -6,6 +6,8 @@
 import copy
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -211,3 +213,34 @@ def test_class_is_shared_until_its_definition_changes(tmp_path, rz):
     assert changed[1](inner=first[0](x=3)).inner == changed[0](x=3)
     with pytest.raises(rosz.EncodeError, match="超出 i8 范围"):
         first[1](inner=changed[0](x=1000))
+
+
+OFFLINE = """
+import sys
+import rosz
+
+directory = sys.argv[1]
+GOAL, REQUEST = "test_msgs/action/Fibonacci_Goal", "test_msgs/srv/BasicTypes_Request"
+
+
+def outcome(call):
+    try:
+        return call().to_dict()
+    except Exception as e:
+        return type(e).__name__
+
+
+print(outcome(lambda: rosz.add_msg_dirs([directory, directory + "/missing"])), outcome(lambda: rosz.message_class(GOAL)()))
+rosz.add_msg_dirs([directory])
+goal, request = rosz.message_class(GOAL), rosz.message_class(REQUEST)
+print(outcome(lambda: goal(order=5)), request(int32_value=-7).int32_value)
+for wrong in (lambda: goal(orders=5), lambda: goal(order="5"), lambda: request(int32=1), lambda: request(bool_value="a")):
+    print(outcome(wrong))
+"""
+
+
+def test_classes_from_added_dirs_without_router():
+    # 子进程: 本进程的用例已登记过这些类型
+    env = {name: value for name, value in os.environ.items() if name != "ROSZ_ROUTER"}
+    out = subprocess.run([sys.executable, "-c", OFFLINE, TEST_MESSAGES], capture_output=True, text=True, env=env, timeout=60)
+    assert out.stdout.splitlines() == ["ValueError LookupError", "{'order': 5} -7", *["EncodeError"] * 4], out.stderr
