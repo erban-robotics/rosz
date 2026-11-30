@@ -221,6 +221,10 @@ def test_destroy_waits_for_running_handler_up_to_timeout(rz, timeout_sec, outcom
         destroy_sec = time.monotonic() - started
         got = call.result(timeout=20)
     release.set()
+    # token 的撤销经 router 传到另一个会话要一点时间
+    deadline = time.monotonic() + 5
+    while client.service_is_ready() and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert (got, destroy_sec < 5, client.service_is_ready()) == (outcome, True, False)
 
 
