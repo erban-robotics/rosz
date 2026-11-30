@@ -9,7 +9,8 @@ repository.workspace = true
 [dependencies]
 rosz-decode = { workspace = true, features = ["jpeg"] }
 thiserror.workspace = true
-zenoh.workspace = true
+# unstable: 取 Sample 的 source_info (补取历史用); hiroz 本来就开着
+zenoh = { workspace = true, features = ["unstable"] }
 # rmw_zenoh 线协议 (keyexpr, liveliness, attachment, transient_local) 由 hiroz 实现; zenoh 同为 =1.9.0
 # rmw: hiroz 的 notifier 式订阅 (回调里取 Sample, 拿得到 attachment)
 hiroz = { version = "=0.2.1", default-features = false, features = ["jazzy", "rmw-zenoh", "rmw"] }

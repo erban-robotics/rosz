@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use crate::transport::{self, Endpoint, Qos, RawSample, RawSubscriber, Transport};
 use crate::{Registry, Session};
@@ -302,10 +303,13 @@ impl TopicState {
             c.last_header_stamp_ns = stamp;
         }
         let Some(attachment) = sample.attachment else { return true };
-        if c.latencies_ns.len() == LATENCY_WINDOW {
-            c.latencies_ns.pop_front();
+        // 补取的历史没有自己的接收时刻
+        if !sample.is_backfilled {
+            if c.latencies_ns.len() == LATENCY_WINDOW {
+                c.latencies_ns.pop_front();
+            }
+            c.latencies_ns.push_back(sample.receive_time_ns - attachment.source_time_ns);
         }
-        c.latencies_ns.push_back(sample.receive_time_ns - attachment.source_time_ns);
         let known = !c.last_sequence_by_gid.is_empty();
         match c.last_sequence_by_gid.insert(attachment.gid, attachment.sequence) {
             None if known => c.publisher_restarts += 1,
@@ -424,7 +428,7 @@ struct Discovery {
 /// 一个已订上的话题的订阅.
 struct Subscribed {
     /// drop 即退订
-    _subscriber: RawSubscriber,
+    subscriber: RawSubscriber,
     /// 订阅是否取历史
     transient_local: bool,
     state: Arc<TopicState>,
@@ -457,8 +461,9 @@ impl Discovery {
                 _ = stop.changed() => break,
             }
         }
-        // 撤订阅 (同步等 zenoh 撤销) 之后不再有新回调
-        let _ = tokio::task::spawn_blocking(move || drop(subscribed)).await;
+        // 撤订阅 (同步等 zenoh 撤销) 并等补取完, 之后不再有新回调
+        let finishing: JoinSet<()> = subscribed.into_values().map(|s| s.subscriber.finish()).collect();
+        finishing.join_all().await;
         let _ = self.tx.send(Item::End);
     }
 
@@ -514,7 +519,7 @@ impl Discovery {
             self.shared.topics.lock().unwrap_or_else(|e| e.into_inner()).insert(topic.into(), state.clone());
         }
         match self.transport.subscribe(publisher, qos, on_sample).await {
-            Ok(subscriber) => Ok(Subscribed { _subscriber: subscriber, transient_local, state }),
+            Ok(subscriber) => Ok(Subscribed { subscriber, transient_local, state }),
             Err(error) => {
                 if !resubscribe {
                     self.shared.topics.lock().unwrap_or_else(|e| e.into_inner()).remove(topic);
@@ -535,6 +540,7 @@ mod tests {
         RawSample {
             payload: Vec::new(),
             receive_time_ns,
+            is_backfilled: false,
             attachment: Some(SampleAttachment { sequence, source_time_ns: receive_time_ns - latency_ns, gid: [7; 16] }),
         }
     }

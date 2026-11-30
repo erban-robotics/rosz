@@ -3,11 +3,11 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::cache::Caches;
 use crate::tf::TfBuffer;
-use crate::transport::{self, Endpoint, Qos, RawSubscriber, Transport};
+use crate::transport::{self, Endpoint, Qos, RawSample, RawSubscriber, Transport};
 use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
 
 /// 未指定时会话在 ROS 图里的节点名
@@ -15,7 +15,7 @@ pub const DEFAULT_NODE_NAME: &str = "rosz";
 /// 同 rmw 的 `RMW_NODE_NAME_MAX_NAME_LENGTH`
 const NODE_NAME_LENGTH_MAX: usize = 255;
 const DEFAULT_ROUTER_PORT: u16 = 7447;
-/// 每个订阅的待取队列; 满了丢新到的 (消费方太慢时不无限占内存)
+/// 每个订阅最多留这么多条没取走的, 满了丢新到的 (消费方太慢时不无限占内存). 补取的历史不算在内: 条数本就有限, 也不占新到的位置
 const SUBSCRIPTION_QUEUE: usize = 256;
 
 /// router 地址: 参数优先, 其次环境变量 `ROSZ_ROUTER`, 都没有为 [`Error::NoRouter`].
@@ -176,6 +176,11 @@ impl Session {
 
     /// 订阅若干话题, 同时声明订阅端 token (按需发布的话题因此开始发布).
     pub async fn subscribe(&self, topics: &[&str]) -> Result<Subscription, Error> {
+        self.subscribe_with(topics, true).await
+    }
+
+    /// `needs_history` 见 [`Transport::subscribe_with`].
+    async fn subscribe_with(&self, topics: &[&str], needs_history: bool) -> Result<Subscription, Error> {
         let known = self.topic_publishers();
         let mut chosen = Vec::new();
         for topic in topics {
@@ -183,7 +188,8 @@ impl Session {
             let found = known.iter().find(|(t, _)| t.name == normalized).ok_or_else(|| self.unknown(topic, &known))?;
             chosen.push(found.clone());
         }
-        let (tx, rx) = mpsc::channel(SUBSCRIPTION_QUEUE);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let vacancies = Arc::new(Semaphore::new(SUBSCRIPTION_QUEUE));
         let mut handles = Vec::new();
         for (info, publisher) in chosen {
             // transient_local 话题按代表发布端的深度取全它缓存的历史
@@ -192,38 +198,43 @@ impl Session {
             } else {
                 Qos::default()
             };
-            let (tx, registry, info) = (tx.clone(), self.registry(), Arc::new(info));
-            let on_sample = move |sample| {
-                let _ = tx.try_send(Message::new(&info, sample, registry.clone()));
+            let (tx, vacancies, registry) = (tx.clone(), vacancies.clone(), self.registry());
+            let on_sample = move |sample: RawSample| {
+                let permit = if sample.is_backfilled { None } else { vacancies.clone().try_acquire_owned().ok() };
+                if sample.is_backfilled || permit.is_some() {
+                    let _ = tx.send((Message::new(&info, sample, registry.clone()), permit));
+                }
             };
-            handles.push(self.inner.transport.subscribe(&publisher, qos, on_sample).await.map_err(Error::Zenoh)?);
+            let subscribing = self.inner.transport.subscribe_with(&publisher, qos, needs_history, on_sample);
+            handles.push(subscribing.await.map_err(Error::Zenoh)?);
         }
         Ok(Subscription { rx, _handles: handles })
     }
 
     /// 取话题的下一条消息 (transient_local 话题为缓存里最新的历史); 超时为 None.
     pub async fn latest(&self, topic: &str, timeout: Duration) -> Result<Option<Message>, Error> {
-        let mut subscription = self.subscribe(&[topic]).await?;
+        let mut subscription = self.subscribe_with(&[topic], false).await?;
         Ok(tokio::time::timeout(timeout, subscription.recv_last()).await.ok().flatten())
     }
 }
 
 /// 订阅流; drop 即退订.
 pub struct Subscription {
-    rx: mpsc::Receiver<Message>,
+    /// 与消息一起排队的是它占的位置, 取走即让出
+    rx: mpsc::UnboundedReceiver<(Message, Option<OwnedSemaphorePermit>)>,
     _handles: Vec<RawSubscriber>,
 }
 
 impl Subscription {
     /// 下一条消息; 连接关闭为 None.
     pub async fn recv(&mut self) -> Option<Message> {
-        self.rx.recv().await
+        self.rx.recv().await.map(|(message, _)| message)
     }
 
     /// 等到至少一条, 再取走队列里已到的 (如一批历史), 返回最后一条.
     async fn recv_last(&mut self) -> Option<Message> {
-        let mut last = self.rx.recv().await?;
-        while let Ok(message) = self.rx.try_recv() {
+        let mut last = self.recv().await?;
+        while let Ok((message, _)) = self.rx.try_recv() {
             last = message;
         }
         Some(last)

@@ -3,9 +3,11 @@
 //! 本模块只按 "话题名 + DDS 类型名 + 类型 hash" 处理原始 CDR 字节, 不碰消息定义; 解码在上层.
 //! 订阅, 采集, 发布, 服务共用这一层: 一个 [`Transport`] 即一个 zenoh 会话 (client 模式连 router) 上的一个 ROS 节点.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::time::Duration;
 
 use hiroz::Builder as _;
 use hiroz::attachment::Attachment;
@@ -17,12 +19,20 @@ use hiroz::pubsub::ZSub;
 use hiroz::qos::{QosDurability, QosHistory, QosProfile, QosReliability};
 use hiroz::queue::BoundedQueue;
 use hiroz_protocol::qos as wire_qos;
-use zenoh::sample::Sample;
+use tokio::runtime::Handle;
+use tokio::sync::{Notify, mpsc};
+use zenoh::Wait as _;
+use zenoh::key_expr::KeyExpr;
+use zenoh::query::{ConsolidationMode, QueryTarget, Reply, ReplyKeyExpr};
+use zenoh::sample::{Sample, SourceInfo};
+use zenoh::session::EntityGlobalId;
 
 use crate::{Error, Registry, now_ns, shm};
 
 /// keep_last 默认深度 (同 rclpy 默认), 订阅与发布共用
 pub(crate) const DEFAULT_DEPTH: usize = 10;
+/// 补取历史最多等这么久, 见 [`Drain`]. 正常只要一次往返加传历史的时间, 放宽到慢链路上传大消息也够
+const BACKFILL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 在阻塞线程池里跑 hiroz/zenoh 的同步建立调用 (`build()` 等内部 `.wait()`); 任务 panic 也折成 zenoh 错误.
 pub(crate) async fn blocking<T: Send + 'static>(
@@ -139,8 +149,10 @@ impl Endpoint {
 pub(crate) struct RawSample {
     /// 含 4 字节封装头的 CDR
     pub payload: Vec<u8>,
-    /// 本机收到时刻 (zenoh 回调线程里取), Unix 纳秒
+    /// 本机收到时刻 (zenoh 回调线程里取), Unix 纳秒. 补取的历史取它后面那条实时消息的, 免得按时刻排时反而排到后面
     pub receive_time_ns: i64,
+    /// 是补取的历史, 见 [`Drain`]
+    pub is_backfilled: bool,
     /// 发布方 attachment; 非 rmw_zenoh 发布端可能没有
     pub attachment: Option<SampleAttachment>,
 }
@@ -156,9 +168,44 @@ pub(crate) struct SampleAttachment {
     pub gid: [u8; 16],
 }
 
-/// 原始订阅 (按类型名 + hash, 不反序列化). drop 即退订 (撤 zenoh 订阅与 liveliness token).
+/// 原始订阅 (按类型名 + hash, 不反序列化). drop 即退订 (撤 zenoh 订阅与 liveliness token),
+/// 并交付因补取历史而扣住的消息, 之后不再有回调.
 pub(crate) struct RawSubscriber {
-    _sub: ZSub<RawBytes, Sample, <RawBytes as ZMessage>::Serdes>,
+    /// 退订时取走
+    sub: Option<ZSub<RawBytes, Sample, <RawBytes as ZMessage>::Serdes>>,
+    /// 弱引用: 会话关闭时 zenoh 放掉回调, `on_sample` 随之释放, 使用方据此得知
+    drain: Weak<Drain>,
+}
+
+impl RawSubscriber {
+    /// 退订, 并等正在补取的历史都交付 (最多 [`BACKFILL_TIMEOUT`]). 先退订, 等的期间就不会又开始补取.
+    pub async fn finish(mut self) {
+        let Some(drain) = self.drain.upgrade() else { return };
+        let sub = self.sub.take();
+        let _ = tokio::task::spawn_blocking(move || drop(sub)).await;
+        let backfilled = async {
+            loop {
+                let finished = drain.backfilled.notified();
+                tokio::pin!(finished);
+                finished.as_mut().enable();
+                if drain.sources().values().all(Option::is_none) {
+                    return;
+                }
+                finished.await;
+            }
+        };
+        let _ = tokio::time::timeout(BACKFILL_TIMEOUT, backfilled).await;
+    }
+}
+
+impl Drop for RawSubscriber {
+    fn drop(&mut self) {
+        let drain = self.drain.upgrade();
+        drop(self.sub.take());
+        if let Some(drain) = drain {
+            drain.release_all();
+        }
+    }
 }
 
 /// 原始订阅的消息类型占位: 只走 hiroz 的 Sample 队列, 从不按它反序列化.
@@ -246,14 +293,27 @@ impl Transport {
     }
 
     /// 按发布端的话题, 类型名, hash 订阅原始字节, 并声明订阅端 token (按需发布的话题因此开始发布).
-    /// `qos.transient_local` 时先取各发布端缓存的历史 (至多 `depth` 条).
+    /// `qos.transient_local` 时先取各发布端缓存的历史. 至多各 `depth` 条, 但补取时若发布端留的比 `depth` 多, 可能再多给
+    /// 至多 `depth - 1` 条. 同一发布端的按序, 不重复, 发布端正在发时建订阅也不缺, 见 [`Drain`].
     ///
-    /// `on_sample` 在 zenoh 接收线程里按到达顺序逐条调用, 应尽快返回. hiroz 侧 Sample 队列 (容量为 `qos.depth`)
-    /// 每到一条即在通知里取空, 不积压; 只有订阅建立完成前到达超过 `depth` 条 (多个发布端的历史) 时会丢最旧的.
+    /// `on_sample` 在 zenoh 接收线程 (补取时在 tokio 线程) 里逐条调用, 不会同时调, 应尽快返回. hiroz 侧 Sample 队列
+    /// (容量为 `qos.depth`) 每到一条即在通知里取空, 不积压; 只有订阅建立完成前到达超过 `depth` 条 (多个发布端的历史)
+    /// 时会丢最旧的.
     pub async fn subscribe(
         &self,
         publisher: &Endpoint,
         qos: Qos,
+        on_sample: impl Fn(RawSample) + Send + Sync + 'static,
+    ) -> Result<RawSubscriber, zenoh::Error> {
+        self.subscribe_with(publisher, qos, true, on_sample).await
+    }
+
+    /// 同 [`Transport::subscribe`], 但只要最新一条的可以让 `needs_history` 为 false: 不补取, 免得多等一次往返.
+    pub async fn subscribe_with(
+        &self,
+        publisher: &Endpoint,
+        qos: Qos,
+        needs_history: bool,
         on_sample: impl Fn(RawSample) + Send + Sync + 'static,
     ) -> Result<RawSubscriber, zenoh::Error> {
         let builder = self
@@ -263,54 +323,177 @@ impl Transport {
             .with_qos(qos.to_hiroz())
             // rmw_zenoh_cpp 0.2.13 不认 CPU buffer group: 不入组, token 与线上一致
             .with_buffer_group(hiroz::BufferGroup::Off);
-        let topic = publisher.topic.clone();
+        // 深度为 1 时没有更早的可补
+        let backfill = (needs_history && qos.transient_local && qos.depth != Some(1)).then(|| Backfill {
+            transport: Arc::downgrade(&self.inner),
+            runtime: Handle::current(),
+            max: qos.depth.map(|depth| depth - 1),
+        });
+        let drain = Arc::new(Drain {
+            queue: OnceLock::new(),
+            topic: publisher.topic.clone(),
+            on_sample: Box::new(on_sample),
+            backfill,
+            sources: Mutex::default(),
+            backfilled: Notify::new(),
+        });
         blocking(move || {
-            let queue: Arc<OnceLock<Arc<BoundedQueue<Sample>>>> = Arc::default();
-            let drain = Arc::new(Drain { queue: queue.clone(), topic, on_sample, order: Mutex::new(()) });
             let notify = {
                 let drain = drain.clone();
                 move || drain.run()
             };
             let sub = builder.build_with_notifier(notify)?;
-            if let Some(q) = &sub.queue {
-                let _ = queue.set(q.clone());
+            if let Some(queue) = &sub.queue {
+                let _ = drain.queue.set(queue.clone());
             }
             // 建立期间 (如 transient_local 历史) 已到的
             drain.run();
-            Ok(RawSubscriber { _sub: sub })
+            Ok(RawSubscriber { sub: Some(sub), drain: Arc::downgrade(&drain) })
         })
         .await
     }
 }
 
-/// 把 hiroz 订阅队列里已到的 Sample 依次交给回调.
-struct Drain<F> {
-    queue: Arc<OnceLock<Arc<BoundedQueue<Sample>>>>,
+/// 把 hiroz 订阅队列里已到的 Sample 依次交给回调, 并补取 zenoh-ext 漏掉的历史.
+///
+/// 建 transient_local 订阅时, zenoh-ext 先向所有发布端取一遍历史, 得知各发布端的 token 后再各取一遍. 两遍之间若有实时消息到,
+/// 它就立即交付, 而第一遍已经取到, 还没交付的都当旧的丢掉. 之后的由它按序号保证不缺不乱, 所以只会缺最前面一段.
+///
+/// 因此某个发布端的第一条到时, 如果不是它发的第一条 (zenoh 序号从 0 起), 就向它取更早的, 取到之前扣住它的消息, 不影响别的发布端.
+/// 发布端先放进缓存再发出, 所以这时更早的都在它的缓存里, 或已被挤出: 取全与否不靠等多久. 没有 zenoh 序号的
+/// (如 rmw_zenoh 的 best_effort 发布端) 不会这样漏, 不补取.
+struct Drain {
+    /// 订阅建好后才有
+    queue: OnceLock<Arc<BoundedQueue<Sample>>>,
     topic: String,
-    on_sample: F,
-    /// 多个 zenoh 线程同时通知时保持出队顺序即回调顺序
-    order: Mutex<()>,
+    on_sample: Box<dyn Fn(RawSample) + Send + Sync>,
+    /// 不用补取为 None
+    backfill: Option<Backfill>,
+    /// 多个线程同时交付时, 锁住它来保持出队顺序即回调顺序
+    sources: Mutex<Sources>,
+    /// 每次补取完通知
+    backfilled: Notify,
 }
 
-impl<F: Fn(RawSample)> Drain<F> {
-    fn run(&self) {
+#[derive(Clone)]
+struct Backfill {
+    /// 弱引用: 订阅不让会话一直开着
+    transport: Weak<Inner>,
+    runtime: Handle,
+    /// 最多取这么多条; 不限为 None
+    max: Option<usize>,
+}
+
+impl Backfill {
+    /// 向 `first` 的发布端取比它更早的历史, 从旧到新. 没取全时另给原因, 已取到的照给.
+    async fn fetch_before(self, key_expr: KeyExpr<'static>, first: &SourceInfo) -> (Vec<Sample>, Option<String>) {
+        let (source, before) = (*first.source_id(), first.source_sn());
+        // zenoh-ext 发布端缓存的查询 key 与参数
+        let mut selector = format!("{key_expr}/@adv/pub/{}/{}/**?_sn=..{}", source.zid(), source.eid(), before - 1);
+        if let Some(max) = self.max {
+            selector.push_str(&format!(";_max={max}"));
+        }
+        // 不限长: 同一会话里的发布端在 get 返回前就应答完
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sent = blocking(move || {
+            // 会话已不在, 不用取
+            let Some(transport) = self.transport.upgrade() else { return Ok(()) };
+            let query = transport.node.session().get(selector).target(QueryTarget::All);
+            // 回复用的是话题的 key, 且都是同一个 key
+            let query = query.accept_replies(ReplyKeyExpr::Any).consolidation(ConsolidationMode::None);
+            let on_reply = move |reply: Reply| drop(tx.send(reply.into_result()));
+            query.timeout(BACKFILL_TIMEOUT).callback(on_reply).wait()
+        });
+        let mut error = sent.await.err().map(|error| error.to_string());
+        let mut history = BTreeMap::new();
+        while let Some(reply) = rx.recv().await {
+            match reply {
+                Ok(sample) => {
+                    let info = sample.source_info().filter(|info| *info.source_id() == source);
+                    if let Some(sn) = info.map(SourceInfo::source_sn).filter(|sn| *sn < before) {
+                        history.insert(sn, sample);
+                    }
+                }
+                Err(reply) => error = Some(reply.payload().try_to_string().unwrap_or_default().into_owned()),
+            }
+        }
+        (history.into_values().collect(), error)
+    }
+}
+
+/// 各发布端: 正在补取时为扣住的消息, 不用补取或已补取过为 None.
+type Sources = HashMap<EntityGlobalId, Option<Vec<RawSample>>>;
+
+impl Drain {
+    fn sources(&self) -> MutexGuard<'_, Sources> {
+        self.sources.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn run(self: &Arc<Self>) {
         let Some(queue) = self.queue.get() else { return };
-        let _order = self.order.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sources = self.sources();
         while let Some(sample) = queue.try_recv() {
             // 先取时刻: 不把拷载荷的耗时算进去
-            let receive_time_ns = now_ns();
-            let payload = sample.payload().to_bytes().into_owned();
-            // 采集与查看器不解码, 所以在收到时就查
-            shm::check_payload(&payload, &self.topic);
-            (self.on_sample)(RawSample {
-                receive_time_ns,
-                attachment: sample.attachment().and_then(|a| Attachment::try_from(a).ok()).map(|a| SampleAttachment {
-                    sequence: a.sequence_number,
-                    source_time_ns: a.source_timestamp,
-                    gid: a.source_gid,
-                }),
-                payload,
-            });
+            let raw = self.raw_sample(&sample, now_ns(), false);
+            let source = self.backfill.as_ref().zip(sample.source_info());
+            let Some((backfill, info)) = source else {
+                (self.on_sample)(raw);
+                continue;
+            };
+            match sources.entry(*info.source_id()) {
+                Entry::Occupied(mut source) => match source.get_mut() {
+                    Some(held) => held.push(raw),
+                    None => (self.on_sample)(raw),
+                },
+                Entry::Vacant(source) if info.source_sn() == 0 => {
+                    source.insert(None);
+                    (self.on_sample)(raw);
+                }
+                Entry::Vacant(source) => {
+                    source.insert(Some(vec![raw]));
+                    // 另起任务: 同一会话里的发布端会在发查询的线程里直接应答
+                    let key_expr = sample.key_expr().clone();
+                    backfill.runtime.spawn(self.clone().backfill(backfill.clone(), key_expr, info.clone()));
+                }
+            }
         }
+    }
+
+    /// 取该发布端在 `first` 之前的历史, 与扣住的一起交付.
+    async fn backfill(self: Arc<Self>, backfill: Backfill, key_expr: KeyExpr<'static>, first: SourceInfo) {
+        let (history, error) = backfill.fetch_before(key_expr, &first).await;
+        if let Some(error) = error {
+            let text = format!("{} 较早的历史没有取全, 可能缺几条: {error}", self.topic);
+            shm::warn_once(format!("backfill {}", self.topic), text);
+        }
+        let mut sources = self.sources();
+        // 订阅已撤掉则没有
+        if let Some(held) = sources.get_mut(first.source_id()).and_then(Option::take) {
+            for sample in history {
+                (self.on_sample)(self.raw_sample(&sample, held[0].receive_time_ns, true));
+            }
+            held.into_iter().for_each(&self.on_sample);
+        }
+        drop(sources);
+        self.backfilled.notify_waiters();
+    }
+
+    /// 不再等补取, 交付扣住的.
+    fn release_all(&self) {
+        for source in self.sources().values_mut() {
+            source.take().into_iter().flatten().for_each(&self.on_sample);
+        }
+    }
+
+    fn raw_sample(&self, sample: &Sample, receive_time_ns: i64, is_backfilled: bool) -> RawSample {
+        let payload = sample.payload().to_bytes().into_owned();
+        // 采集与查看器不解码, 所以在收到时就查
+        shm::check_payload(&payload, &self.topic);
+        let attachment = sample.attachment().and_then(|a| Attachment::try_from(a).ok()).map(|a| SampleAttachment {
+            sequence: a.sequence_number,
+            source_time_ns: a.source_timestamp,
+            gid: a.source_gid,
+        });
+        RawSample { payload, receive_time_ns, is_backfilled, attachment }
     }
 }

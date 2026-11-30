@@ -82,6 +82,16 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
 
 背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像不挡在小消息前面.
 
+## transient_local 的历史
+
+`subscribe`, `collect`, 缓存与 TF 按 transient_local 订阅时:
+
+- 先给各发布端的历史, 再接实时消息. 同一发布端的按序, 不重复; 不同发布端之间不排序
+- 每个发布端至多取订阅的深度: `subscribe` 为代表发布端的 history depth, `collect` 与 `/tf_static` 为 1000, 缓存为缓存深度. 补取时 (见下) 若发布端留的历史比这多, 可能再多给至多 `深度 - 1` 条
+- 发布端正在发时订阅也不缺: zenoh-ext 这时会漏掉较早的, 所以收到某个发布端的第一条时, 如果它前面还发过, rosz 就再向它取一次更早的, 取到后一起按序交付. 其间扣住这个发布端的消息 (别的发布端不受影响), 通常是一次往返, 最多 5 s. volatile 话题, 深度为 1 的订阅 (如 action client 的 status) 与只取一条的 `latest` 都不扣也不补. 补取的历史没有自己的接收时刻, 取后面第一条的
+- 补不回来的: 补取的查询到达时已被挤出发布端历史的 (历史越浅, 发得越快越容易); 这时发布端已下线, 或 5 s 内没取全 (告警一次, 已取到的照常交付); 没有 zenoh 序号的不补取 (如 rmw_zenoh 的 best_effort 发布端, 不是 zenoh-ext 的发布端)
+- `subscribe` 没取走的满 256 条后丢新到的, 补取的历史不算在内
+
 ## 采集 (MCAP)
 
 按话题清单把收到的消息原样写成 MCAP (ros2 profile), Rust, Python, CLI 三种用法:
@@ -102,10 +112,10 @@ let stats = collector.stop().await?;
 ```
 
 - 发现驱动订阅: 清单里开录时还没有发布端的话题 (含发布进程中途重启) 一上线即订上; transient_local 话题先取发布端缓存的历史 (至多 1000 条); 已按 volatile 订上的话题后来出现 transient_local 发布端时改用 transient_local 重订补取其历史, 按 (发布端 gid, 序号) 去重. 收不到的话题不报错, 只是不在统计里
-- 不丢: zenoh 回调只入无界队列, 独立写盘线程写 MCAP; `stop` 撤掉订阅后写完队列再封口
-- 每话题一个 channel, 消息编码 `cdr`; `log_time` = 本机接收时刻, `publish_time` = attachment 源时间戳, `sequence` = 发布端序号低 32 位 (无 attachment 时为接收时刻与 0). schema 为 `ros2msg` 文本, 由 rosz 注册表生成, 与 rosbags `generate_msgdef` (erban-caring 原录制器) 逐字一致; 注册表没有的类型 schema 留空照写
+- 已到达的不丢: zenoh 回调只入无界队列, 独立写盘线程写 MCAP; `stop` 先撤掉订阅, 等正在补取的历史 (最多 5 s, 没在补取就不等), 写完队列再封口. 历史补不回来的情况见 [transient_local 的历史](#transient_local-的历史); 订阅时取的历史到 `stop` 还没到的不会录
+- 每话题一个 channel, 消息编码 `cdr`; `log_time` = 本机接收时刻 (补取的历史取同一发布端后面第一条的, 不会排到它后面), `publish_time` = attachment 源时间戳, `sequence` = 发布端序号低 32 位 (无 attachment 时为接收时刻与 0). schema 为 `ros2msg` 文本, 由 rosz 注册表生成, 与 rosbags `generate_msgdef` (erban-caring 原录制器) 逐字一致; 注册表没有的类型 schema 留空照写
 - chunk 压缩 `none` (默认) / `zstd` / `lz4`, chunk 大小默认 768 KiB
-- 统计 (Python dict, CLI JSON 同结构): `topics` 每话题 `type`, `received`, `written`, `gaps` (按发布端 gid 各自的序号缺口), `publisher_restarts`, `last_receive_time_ns`, `last_header_stamp_ns` (最近一条的 Header.stamp), `latency_ns` (`p50` / `p95` / `max`, 接收减源时间戳, 只算最近 1000 条的滑动窗口, 最近秩分位); 另有 `written`, `queue_depth`, `last_write_time_ns`, `errors`
+- 统计 (Python dict, CLI JSON 同结构): `topics` 每话题 `type`, `received`, `written`, `gaps` (按发布端 gid 各自的序号缺口), `publisher_restarts`, `last_receive_time_ns`, `last_header_stamp_ns` (最近一条的 Header.stamp), `latency_ns` (`p50` / `p95` / `max`, 接收减源时间戳, 不含补取的历史, 只算最近 1000 条的滑动窗口, 最近秩分位); 另有 `written`, `queue_depth`, `last_write_time_ns`, `errors`
 - 不内置 "就绪" 与 "追到停止时刻": 由调用方看统计自己判 (如等各话题 `received > 0`, 等 `last_header_stamp_ns` 追过停止时刻再 `stop`)
 
 订阅到的 `Message` 带发布端序号 `sequence` (attachment, 每个发布端从 1 起).
@@ -383,7 +393,7 @@ msg = cache.wait_newer(moved_ns, timeout_sec=2.0)      # header.stamp 严格晚�
 - 同一会话同一话题共用一份缓存与一个订阅, 深度取各次的最大值, 放大不丢已有的, 共用期间不缩小. 缓存跟着引用走, 会话不替你留着: 全部 `Cache` 对象都没人引用时在后台退订并丢掉缓存 (按需发布的话题因此停发), 之后再取是空的新缓存, 深度也重新算. 所以不要每次都写 `rz.cache(topic).latest()`. `rosz.shared()` 的会话也一样.
 - 类型定义用这份缓存首次建立时会话的. 之后 `add_msg_dirs` 对它没有影响, 再次 `cache()` 取到的也还是这份, 所以先追加目录再建缓存. 要换成新的定义, 得等全部引用都释放后再建.
 - 还没有发布端也能建, 上线即订; 已有发布端时, 返回时已订上, 但消息 (含历史) 可能稍后才到. 订阅失败记一次告警并在后台重试. 发布端下线后缓存里的仍可取. 同类型的重启后接着收; 只剩别的类型 (含 hash 不同) 的发布端时换订那种, 缓存里已有的留着, `wait_newer` 按新类型判断有没有 Header.
-- QoS 跟着发布端走: 有 transient_local 发布端时取历史, 每个发布端至多 `depth` 条, 之后上线的也补; 原来只有 volatile 的也会改订. 缓存放大时再取一次历史, 补到新的深度. 第一次按 transient_local 订时若发布端正在发, 可能先缺几条, 约 1 s 内再取一次历史补上; 已不在发布端历史里的, 以及发布端在这之前下线的, 补不回来.
+- QoS 跟着发布端走: 有 transient_local 发布端时取历史, 每个发布端至多 `depth` 条, 之后上线的也补; 原来只有 volatile 的也会改订. 缓存放大时再取一次历史, 补到新的深度. 发布端正在发时也不缺, 补不回来的情况见 [transient_local 的历史](#transient_local-的历史).
 - 顺序: 一般按到达顺序. 重订时重复到达的去掉; 晚到的旧消息 (序号比该发布端已收到的小) 放到该发布端较新的那条之前, 没有较新的就丢掉; 缓存满时只能换掉最旧的一条, 且它须是同一发布端更旧的, 否则也丢掉. 所以晚到的不会让 `latest()` 退回该发布端的旧消息. 不同发布端之间不按时间重排, 所以后上线的发布端补来的历史可以成为最新一条 (同 rclpy). 去重和排序靠 rmw_zenoh 的 attachment, 没有 attachment 的消息在重订时可能重复, 也可能乱序.
 - `depth` 小于 1 或话题名不合法抛 `ValueError`.
 

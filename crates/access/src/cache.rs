@@ -5,17 +5,13 @@
 //!   只剩别的类型 (名字或 hash 不同) 的发布端时换订那种, 已缓存的留着
 //! - transient_local 的订阅也收 volatile 发布端的, 且会给后上线的发布端补历史, 所以出现 transient_local 发布端时才重订,
 //!   之后不换回来. 缓存放大时 transient_local 也重订, 把历史补到新的深度
-//! - 取历史的条数就是缓存深度: 深度为 1 时 zenoh-ext 不会为等历史扣住实时消息
-//! - 第一次按 transient_local 订时, 若发布端正在发, 历史查询与实时消息之间可能缺几条: 查询时还没发, 发时订阅又还没传到发布端,
-//!   而 zenoh-ext 发现缺了只告警就跳过, 或先交付实时的, 再把晚到的历史当旧的丢掉. 这些都还在发布端的历史里, 所以过
-//!   [`HISTORY_AGAIN_DELAY`] 重订一次再取. 那时实时消息已接通, 两次合起来不缺 (仍在历史深度内的). 已按 transient_local
-//!   订好之后上线的发布端没有实测到这个问题
-//! - 同一订阅里每个发布端的消息已由 zenoh-ext 按序去重, 重订交替时则会重复到达, 历史也会晚于实时的到. 这时按发布端序号放回
+//! - 取历史的条数就是缓存深度: 深度为 1 时 zenoh-ext 与补取都不会为等历史扣住实时消息
+//! - 同一订阅里每个发布端的消息已按序, 不重复 (见 [`Transport::subscribe`]), 重订交替时则会重复到达, 历史也会晚于实时的到. 这时按发布端序号放回
 //!   该发布端较新的那条之前, 见 [`State::insert`]: 最新一条不会退回旧的
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
 
@@ -25,8 +21,6 @@ use crate::{Error, Message, Registry, TopicInfo, shm};
 
 /// 图变化通知之外, 每隔这么久也重查一次发布端 (兜底, 并重试失败的订阅)
 const RESCAN_INTERVAL: Duration = Duration::from_millis(500);
-/// 第一次按 transient_local 订阅后过这么久再取一次历史. 要比订阅经 router 传到发布端的时间长, 局域网上是毫秒级
-const HISTORY_AGAIN_DELAY: Duration = Duration::from_millis(500);
 /// 记住最近这么多个发布端的最新序号: 只需盖住重订交替时还在发的
 const PUBLISHERS_MAX: usize = 64;
 
@@ -243,8 +237,6 @@ struct Subscribed {
     dds_type: String,
     type_hash: String,
     qos: Qos,
-    /// 到这时再取一次历史; 不用再取为 None
-    history_again_at: Option<Instant>,
 }
 
 impl Subscribed {
@@ -262,7 +254,7 @@ async fn run(transport: Transport, store: Arc<Store>, ready: watch::Sender<bool>
         tokio::pin!(changed);
         changed.as_mut().enable();
         if let Some((publisher, qos)) = wanted(&transport, &store, current.as_ref()) {
-            match subscribe(&transport, &store, &publisher, qos, current.as_ref()).await {
+            match subscribe(&transport, &store, &publisher, qos).await {
                 // 新订阅建好后再撤旧的, 中间不漏
                 Ok(new) => {
                     let old = current.replace(new);
@@ -294,10 +286,7 @@ fn wanted(transport: &Transport, store: &Store, current: Option<&Subscribed>) ->
     let depth = store.state().depth;
     let transient_local = publisher.qos.transient_local || current.is_some_and(|current| current.qos.transient_local);
     let qos = Qos { transient_local, depth: Some(depth), ..Qos::default() };
-    let is_enough = |current: &Subscribed| {
-        let history_again = current.history_again_at.is_some_and(|at| at <= Instant::now());
-        !transient_local || (current.qos == qos && !history_again)
-    };
+    let is_enough = |current: &Subscribed| !transient_local || current.qos == qos;
     (!current.is_some_and(is_enough)).then_some((publisher, qos))
 }
 
@@ -306,9 +295,7 @@ async fn subscribe(
     store: &Arc<Store>,
     publisher: &Endpoint,
     qos: Qos,
-    current: Option<&Subscribed>,
 ) -> Result<Subscribed, zenoh::Error> {
-    let started = Instant::now();
     let info = Arc::new(topic_info(&store.registry, publisher, 1));
     // 历史在建立期间就会到, 先记下类型
     store.state().info = Some(info.clone());
@@ -319,12 +306,5 @@ async fn subscribe(
     };
     let subscriber = transport.subscribe(publisher, qos, on_sample).await?;
     let (dds_type, type_hash) = (publisher.dds_type.clone(), publisher.type_hash.clone());
-    let history_again_at = match current {
-        // 之前就是 transient_local: 这次若已过了时刻, 取的历史即是再取的那次, 否则仍到时再取 (如中途放大了缓存)
-        Some(current) if current.qos.transient_local && current.has_type_of(publisher) => {
-            current.history_again_at.filter(|at| *at > started)
-        }
-        _ => qos.transient_local.then(|| Instant::now() + HISTORY_AGAIN_DELAY),
-    };
-    Ok(Subscribed { _subscriber: subscriber, dds_type, type_hash, qos, history_again_at })
+    Ok(Subscribed { _subscriber: subscriber, dds_type, type_hash, qos })
 }
