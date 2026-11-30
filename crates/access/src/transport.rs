@@ -21,8 +21,6 @@ use zenoh::sample::Sample;
 
 use crate::{Error, Registry, now_ns, shm};
 
-/// 本进程在 ROS 图里的节点名
-pub(crate) const NODE_NAME: &str = "rosz";
 /// keep_last 默认深度 (同 rclpy 默认), 订阅与发布共用
 pub(crate) const DEFAULT_DEPTH: usize = 10;
 
@@ -174,24 +172,24 @@ struct Inner {
 }
 
 impl Transport {
-    /// 以 client 模式连 router (`tcp/host:port`), 声明节点 token, 并完成首轮图发现.
+    /// 以 client 模式连 router (`tcp/host:port`), 声明节点 token, 并完成首轮图发现. `node_name` 由调用方校验过.
     /// hiroz 的建立是同步阻塞的, 放到阻塞线程池里做.
-    pub async fn open(endpoint: String, domain: u32) -> Result<Transport, zenoh::Error> {
-        blocking(move || Self::open_blocking(&endpoint, domain)).await
+    pub async fn open(endpoint: String, domain: u32, node_name: String) -> Result<Transport, zenoh::Error> {
+        blocking(move || Self::open_blocking(&endpoint, domain, &node_name)).await
     }
 
-    fn open_blocking(endpoint: &str, domain: u32) -> Result<Transport, zenoh::Error> {
+    fn open_blocking(endpoint: &str, domain: u32, node_name: &str) -> Result<Transport, zenoh::Error> {
         let mut config = zenoh::Config::default();
         config.insert_json5("mode", "\"client\"")?;
         config.insert_json5("connect/endpoints", &format!("[\"{endpoint}\"]"))?;
         config.insert_json5("scouting/multicast/enabled", "false")?;
         let context = ZContextBuilder::default().with_domain_id(domain as usize).with_zenoh_config(config).build()?;
-        let node = context.create_node(NODE_NAME).without_parameters().build()?;
+        let node = context.create_node(node_name).without_parameters().build()?;
         shm::check_router(node.session());
         Ok(Transport { inner: Arc::new(Inner { node, _context: context }) })
     }
 
-    /// 本进程的 ROS 节点 (发布, 服务等在其上建端点).
+    /// 本会话的 ROS 节点 (发布, 服务等在其上建端点).
     pub(crate) fn node(&self) -> &ZNode {
         &self.inner.node
     }

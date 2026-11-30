@@ -10,6 +10,10 @@ use crate::tf::TfBuffer;
 use crate::transport::{self, Endpoint, Qos, RawSubscriber, Transport};
 use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
 
+/// 未指定时会话在 ROS 图里的节点名
+pub const DEFAULT_NODE_NAME: &str = "rosz";
+/// 同 rmw 的 `RMW_NODE_NAME_MAX_NAME_LENGTH`
+const NODE_NAME_LENGTH_MAX: usize = 255;
 const DEFAULT_ROUTER_PORT: u16 = 7447;
 /// 每个订阅的待取队列; 满了丢新到的 (消费方太慢时不无限占内存)
 const SUBSCRIPTION_QUEUE: usize = 256;
@@ -28,7 +32,22 @@ pub fn resolve_router(router: Option<&str>) -> Result<String, Error> {
     })
 }
 
-/// 以 client 连 router 并完成首轮话题发现. 用内置 `.msg`, ROS domain 取 `ROS_DOMAIN_ID` (默认 0).
+/// 按 ROS 节点名规则 (rmw 的 `rmw_validate_node_name`) 校验.
+fn check_node_name(name: &str) -> Result<(), Error> {
+    let is_valid = !name.is_empty()
+        && name.len() <= NODE_NAME_LENGTH_MAX
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if is_valid {
+        return Ok(());
+    }
+    Err(Error::InvalidArgument(format!(
+        "节点名 {name:?} 不合法: 只能含字母, 数字与下划线, 不以数字开头, 长 1 到 {NODE_NAME_LENGTH_MAX}"
+    )))
+}
+
+/// 以 client 连 router 并完成首轮话题发现. 用内置 `.msg`, ROS domain 取 `ROS_DOMAIN_ID` (默认 0),
+/// 节点名为 [`DEFAULT_NODE_NAME`].
 pub async fn connect(router: Option<&str>) -> Result<Session, Error> {
     Session::open(router, None, Registry::builtin()).await
 }
@@ -64,9 +83,21 @@ struct Inner {
 impl Session {
     /// 同 [`connect`], 可指定 domain 与注册表 (如已追加自定义 `.msg` 目录).
     pub async fn open(router: Option<&str>, domain: Option<u32>, registry: Registry) -> Result<Session, Error> {
+        Session::open_as(DEFAULT_NODE_NAME, router, domain, registry).await
+    }
+
+    /// 同 [`Session::open`], 另指定节点名 (根命名空间), 会话的端点都挂在其下. 连接之前先按 ROS 节点名规则校验,
+    /// 不合法为 [`Error::InvalidArgument`]. 重名不报错, 但按节点名查询的 ROS 工具分不清.
+    pub async fn open_as(
+        node_name: &str,
+        router: Option<&str>,
+        domain: Option<u32>,
+        registry: Registry,
+    ) -> Result<Session, Error> {
+        check_node_name(node_name)?;
         let endpoint = resolve_router(router)?;
         let domain = domain.or_else(|| env::var("ROS_DOMAIN_ID").ok()?.parse().ok()).unwrap_or(0);
-        let transport = Transport::open(endpoint.clone(), domain)
+        let transport = Transport::open(endpoint.clone(), domain, node_name.into())
             .await
             .map_err(|source| Error::Connect { router: endpoint, source })?;
         let registry = RwLock::new(Arc::new(registry));
