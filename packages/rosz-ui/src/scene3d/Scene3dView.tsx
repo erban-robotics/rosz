@@ -10,8 +10,17 @@ import { useTracks } from '../timeline/use-tracks'
 import { Hint } from '../ui/Hint'
 import { OptionSelect } from '../ui/OptionSelect'
 import { OnAxisOrEmpty } from '../views/OnAxisOrEmpty'
+import { MAX_GRID_SIDE } from './grid-merge'
+import { drawingKindOf } from './ros-shapes'
 import { rosSpatialKind } from './ros-spatial'
-import { buildSceneLayer, layerFrame, type SceneLayer, type SceneTransformLayer, spatialKindOf } from './scene-layers'
+import {
+  buildSceneLayer,
+  layerFrames,
+  type SceneLayer,
+  sceneKindOf,
+  type SceneTransformLayer,
+  spatialKindOf,
+} from './scene-layers'
 import { frameGraph, transformIndex } from './tf-graph'
 
 // three.js与r3f体积大, 3D场景单独分块按需加载
@@ -53,8 +62,8 @@ function useRoszWhen(isNeeded: boolean): Rosz | null {
  * 3D场景视图: 把末端位置序列与空间通道画进3D场景, 顶上一行基座标系选择, 同步视角开关 (给了`onSyncCameraChange`才有) 与提示.
  * 读`DataSourceContext`的数据源, 视图组装里的3D场景与查看器的3D面板都用它.
  *
- * - TF树由目录里全部坐标变换通道合成 (不必在`channels`里, 只画`channels`里的); 位姿, 点云, 3D关键点与轨迹按其坐标系经TF树
- *   换算到基座标系, 不在同一棵树上的不画并标出
+ * - TF树由目录里全部坐标变换通道合成 (不必在`channels`里, 只画`channels`里的); 位姿, 点云, 3D关键点, 栅格, 图形与轨迹按其坐标系经
+ *   TF树换算到基座标系, 不在同一棵树上的不画并标出
  * - 基座标系: 给了`frame`即用它, 否则为人在下拉里选的 (仍在树里时), 再否则取坐标系最多的那棵树的根
  * - 实时数据源下为这些通道 (含全部坐标变换通道) 设需求窗口, 适配器据此订阅; 面板藏起时清掉. 离线由适配器照常写入
  * - 数据更新只重算变了的通道, 视角不复位; 换了图层或基座标系才重新取景
@@ -69,7 +78,7 @@ export function Scene3dView({
   syncCamera = false,
   onSyncCameraChange,
 }: {
-  // 要画的通道: 末端位置序列与空间通道, 其余忽略
+  // 要画的通道: 末端位置序列, 空间通道与能画的结构化消息 (路径, 多边形, 位姿), 其余忽略
   channels: ChannelInfo[]
   clock: PlaybackClock
   isActive?: boolean
@@ -86,7 +95,10 @@ export function Scene3dView({
   const tracks = useTracks(channels)
   const sceneTracks = useMemo(() => tcpTracks(tracks.filter(isEndEffectorTrack)), [tracks])
 
-  const spatialChannels = useMemo(() => channels.filter((channel) => channel.kind === 'spatial'), [channels])
+  const spatialChannels = useMemo(
+    () => channels.filter((channel) => channel.kind === 'spatial' || sceneKindOf(channel) !== null),
+    [channels],
+  )
   const transformChannels = useMemo(
     () => catalog.filter((channel) => spatialKindOf(channel) === 'transform' && !channel.undecodable),
     [catalog],
@@ -106,7 +118,7 @@ export function Scene3dView({
   }, [state, panelId, demandKey, isLive])
   useEffect(() => () => state.setDemand(panelId, null), [state, panelId])
 
-  const rosz = useRoszWhen(usedChannels.some((channel) => rosSpatialKind(channel.type) !== null))
+  const rosz = useRoszWhen(usedChannels.some((channel) => rosSpatialKind(channel.type) !== null || drawingKindOf(channel) !== null))
   // 实时TF可达几百Hz, 每条都重渲 (每次重算都扫一遍保留的样本) 主线程跟不上: 一帧至多重算一次
   useChannels(state, ids, { perFrame: isLive })
   const versions = ids.map((id) => state.version(id)).join(',')
@@ -144,7 +156,7 @@ export function Scene3dView({
     () => [
       ...(frame ? [frame] : []),
       ...sceneTracks.flatMap((track) => (track.frame ? [track.frame] : [])),
-      ...layers.flatMap((layer) => layerFrame(layer) ?? []),
+      ...layers.flatMap(layerFrames),
     ],
     [frame, sceneTracks, layers],
   )
@@ -152,8 +164,10 @@ export function Scene3dView({
   const [chosenFrame, setChosenFrame] = useState<string | null>(null)
   const baseFrame =
     frame ?? (chosenFrame !== null && graph.frames.includes(chosenFrame) ? chosenFrame : graph.defaultFrame())
-  const isDrawn = (layerFrameName: string | null) =>
-    layerFrameName === null || baseFrame === null || graph.isConnected(layerFrameName, baseFrame)
+  const isDrawn = (layerFrameNames: string[]) =>
+    layerFrameNames.length === 0 ||
+    baseFrame === null ||
+    layerFrameNames.some((layerFrameName) => graph.isConnected(layerFrameName, baseFrame))
 
   const drawnTracks = useMemo(
     () => sceneTracks.filter((track) => track.frame === null || baseFrame === null || graph.isConnected(track.frame, baseFrame)),
@@ -162,7 +176,7 @@ export function Scene3dView({
   const drawnLayers = useMemo(
     () =>
       layers.filter((layer) => {
-        if (layer.kind !== 'transform') return isDrawn(layerFrame(layer))
+        if (layer.kind !== 'transform') return isDrawn(layerFrames(layer))
         if (baseFrame === null) return true
         return [...transformIndex(layer)].some(([child]) => graph.isConnected(child, baseFrame))
       }),
@@ -176,13 +190,15 @@ export function Scene3dView({
     ...sceneTracks.filter((track) => !drawnTracks.includes(track)).map((track) => `${track.label}在坐标系${track.frame}`),
     ...layers
       .filter((layer) => !drawnLayers.includes(layer))
-      .map((layer) => (layer.kind === 'transform' ? layer.name : `${layer.name}在坐标系${layerFrame(layer)}`)),
+      .map((layer) => (layer.kind === 'transform' ? layer.name : `${layer.name}在坐标系${layerFrames(layer).join(' ')}`)),
   ]
   if (skipped.length > 0) notes.push(`${skipped.join(', ')}, 与基座标系不连通, 未画`)
   const invalid: string[] = []
   for (const channel of spatialChannels) {
     const build = builds.get(channel.id)
+    const error = state.errorOf(channel.id)
     if (channel.undecodable) notes.push(`${channel.name}解不了: ${channel.undecodable}`)
+    else if (error) notes.push(`${channel.name}出错: ${error.message}`)
     else if (channel.issue || (build && !build.layer && build.issue)) invalid.push(channel.name)
     else if (build?.isWaitingDecoder && !build.layer) notes.push(`${channel.name}等待解码模块`)
     else if (isLive && !build?.layer) notes.push(`${channel.name}等待数据`)
@@ -192,6 +208,13 @@ export function Scene3dView({
     if (layer.kind === 'point_cloud') {
       const { positions, total } = layer.samples.at(-1)!.points
       if (positions.length / 3 < total) notes.push(`${layer.name}抽取${positions.length / 3}/${total}点`)
+    } else if (layer.kind === 'grid') {
+      const { width, height } = layer.samples.at(-1)!.grid
+      if (Math.max(width, height) > MAX_GRID_SIDE) notes.push(`${layer.name}有${width}x${height}格, 边长超过${MAX_GRID_SIDE}, 未画`)
+    } else if (layer.kind === 'shapes') {
+      const unsupported = Object.entries(layer.samples.at(-1)!.shapes.unsupported ?? {})
+      if (unsupported.length > 0)
+        notes.push(`${layer.name}中${unsupported.map(([type, count]) => `${count}个${type}`).join(', ')}不支持, 未画`)
     }
 
   const options = [...new Set([...(frame ? [frame] : []), ...graph.frames])].sort()

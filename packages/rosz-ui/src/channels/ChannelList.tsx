@@ -1,5 +1,5 @@
 import { ChevronRight } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useCatalog } from '../data-source/react'
 import type { DataSourceState } from '../data-source/state'
 import type { ChannelInfo } from '../data-source/types'
@@ -52,6 +52,7 @@ function ChannelRow({
   isOpen,
   onToggle,
   onSelect,
+  action,
 }: {
   node: TreeNode & { channel: ChannelInfo }
   depth: number
@@ -61,6 +62,7 @@ function ChannelRow({
   isOpen: boolean
   onToggle: () => void
   onSelect?: (channel: ChannelInfo) => void
+  action?: ReactNode
 }) {
   const { channel } = node
   const row = (
@@ -86,6 +88,12 @@ function ChannelRow({
       <span className="ml-auto flex shrink-0 items-baseline gap-1.5 text-foreground-tertiary">
         {channel.isStatic && <span className="rounded-sm border border-line px-1 text-[11px]">静态</span>}
         {frequency !== null && <span className="font-mono text-[11px] tabular-nums">{formatFrequency(frequency)}</span>}
+        {action && (
+          // 点行尾的操作不选中所在行
+          <span onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+            {action}
+          </span>
+        )}
       </span>
     </div>
   )
@@ -113,17 +121,19 @@ function Toggle({ isVisible, isOpen, onToggle }: { isVisible: boolean; isOpen: b
 
 /**
  * 通道列表: 查看器的话题列表与ADP的图层列表共用. 通道目录按名字的`/`折叠成命名空间树 (默认全展开, 名字不含`/`即平铺),
- * 每项显示名称, 类型, 频率 (有样本统计时), 静态标记; 解不了的整行变灰, 悬停给原因. `selected`为通道`id`.
+ * 每项显示名称, 类型, 频率 (有样本统计时), 静态标记; 解不了的整行变灰, 悬停给原因. `selected`为通道`id`. `renderAction`给出行尾的操作 (如按钮), 点它不触发`onSelect`.
  */
 export function ChannelList({
   state,
   selected,
   onSelect,
+  renderAction,
   className = '',
 }: {
   state: DataSourceState
   selected?: string[]
   onSelect?: (channel: ChannelInfo) => void
+  renderAction?: (channel: ChannelInfo) => ReactNode
   className?: string
 }) {
   const catalog = useCatalog(state)
@@ -163,6 +173,7 @@ export function ChannelList({
               isOpen={isOpen}
               onToggle={() => toggle(node.path)}
               onSelect={onSelect}
+              action={renderAction?.(node.channel)}
             />
             {children}
           </div>

@@ -2,7 +2,7 @@
  * ROS空间消息 (rosz-wasm解出的值树) -> 3D场景的通用形状: `tf2_msgs/TFMessage` -> 一组坐标变换, `sensor_msgs/PointCloud2` -> 打包点云.
  * 适配器把这两种话题原样 (CDR) 写进空间通道, 场景渲染时才解, 与结构化消息同一约定. 纯TS, 不依赖three.
  */
-import type { PackedPointCloudSample, SpatialKind, TransformEdge } from './spatial-layers'
+import type { PackedPointCloudSample, Quaternion, SpatialKind, TransformEdge, Vector3 } from './spatial-layers'
 
 export const TF_MESSAGE = 'tf2_msgs/msg/TFMessage'
 export const POINT_CLOUD2 = 'sensor_msgs/msg/PointCloud2'
@@ -39,7 +39,16 @@ export function frameName(name: string) {
   return name.replace(/^\/+/, '')
 }
 
-type Xyz = { x: number; y: number; z: number }
+export type Xyz = { x: number; y: number; z: number }
+
+export function toVector3({ x, y, z }: Xyz): Vector3 {
+  return [x, y, z]
+}
+
+export function toQuaternion({ x, y, z, w }: Xyz & { w: number }): Quaternion {
+  return [x, y, z, w]
+}
+
 type TransformStamped = {
   header: { frame_id: string }
   child_frame_id: string
@@ -52,8 +61,8 @@ export function fromTfMessage(tree: Record<string, unknown>): TransformEdge[] {
     const parent = frameName(header.frame_id)
     const child = frameName(child_frame_id)
     if (!parent || !child || parent === child) return []
-    const { translation: t, rotation: r } = transform
-    return [{ parent, child, translation: [t.x, t.y, t.z], rotation: [r.x, r.y, r.z, r.w] }]
+    const { translation, rotation } = transform
+    return [{ parent, child, translation: toVector3(translation), rotation: toQuaternion(rotation) }]
   })
 }
 

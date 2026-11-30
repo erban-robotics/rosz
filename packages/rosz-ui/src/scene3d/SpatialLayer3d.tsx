@@ -1,6 +1,7 @@
 import { Html } from '@react-three/drei'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
+import { GridLayer3d } from './GridLayer3d'
 import { placeObject, type Placer, usePlacement } from './placement'
 import {
   indexAtOrBefore,
@@ -10,6 +11,7 @@ import {
   type ScenePoseLayer,
   type SceneTransformLayer,
 } from './scene-layers'
+import { ShapesLayer3d } from './ShapesLayer3d'
 import { edgeAt, transformIndex } from './tf-graph'
 import type { FrameResolver } from './tf-tree'
 
@@ -182,11 +184,14 @@ function PointsLayer3d({ layer, color }: { layer: ScenePointsLayer; color: strin
 }
 
 /**
- * 3D场景里的一个空间图层: 坐标变换画TF树的坐标系, 位姿画坐标轴, 点云画点, 3D关键点画大点. 都取播放时刻当时或之前最近的一条,
+ * 3D场景里的一个空间图层: 坐标变换画TF树的坐标系, 位姿画坐标轴, 点云画点, 3D关键点画大点,
+ * 栅格画贴图平面, 图形 (路径, 多边形, 位姿箭头, Marker) 合批画. 都取播放时刻当时或之前最近的一条,
  * 经TF树换算到基座标系, 换算不了的不画.
  */
 export function SpatialLayer3d({ layer, color }: { layer: SceneLayer; color: string }) {
   if (layer.kind === 'transform') return <TransformLayer3d layer={layer} />
   if (layer.kind === 'pose') return <PoseLayer3d layer={layer} />
+  if (layer.kind === 'grid') return <GridLayer3d layer={layer} />
+  if (layer.kind === 'shapes') return <ShapesLayer3d layer={layer} color={color} />
   return <PointsLayer3d layer={layer} color={color} />
 }
