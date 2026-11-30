@@ -26,6 +26,7 @@ use zenoh::bytes::ZBytes;
 use zenoh::key_expr::KeyExpr;
 use zenoh::liveliness::LivelinessToken;
 use zenoh::query::{ConsolidationMode, Querier, Query, QueryTarget};
+use zenoh::session::ZenohId;
 
 use crate::call::{CallError, Servers};
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
@@ -36,13 +37,18 @@ use crate::{Error, Registry, Value, shm};
 /// `call` 最多等这么久, 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s).
 pub const CALL_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 
-/// 查询超时比 `call` 的最长时限多出的余量: 让本地时限总是先到, 查询不经应答就结束时即可断定不是超时
-const QUERY_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
+/// 时限在 [`CALL_TIMEOUT_MAX`] 以内的请求用的查询超时. 多出余量: 让本地时限总是先到, 查询不经应答就结束时即可断定不是超时
+pub(crate) const QUERY_TIMEOUT: Duration = CALL_TIMEOUT_MAX.saturating_add(Duration::from_secs(5));
 
 /// 查询结束与服务端 token 消失谁先到不一定, 先到一个后再等另一个这么久.
 /// token 先消失: 它与应答走不同的 zenoh 优先级, 先发出的应答可能后到.
 /// 查询先结束 (服务端进程死掉时就是这样, 实测早约 1 ms): 等 token 消失, 免得调用方紧接着再调时又发给死掉的服务端
-const SETTLE_TIMEOUT: Duration = Duration::from_secs(1);
+pub(crate) const SETTLE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// 图里有服务端, 但本会话还不知道怎么把查询发过去时, 最多等这么久, 每隔 [`ROUTE_POLL`] 查一次. 通常几毫秒就到.
+/// 撤销 querier 后马上在同一会话重建同名的就会这样, 这时发出的查询在本地就结束了 (zenoh 1.9 的 client 模式)
+const ROUTE_TIMEOUT: Duration = Duration::from_secs(1);
+const ROUTE_POLL: Duration = Duration::from_millis(5);
 
 /// 只有 CDR 封装头 (小端) 的空消息: 零值应答都编不出时的兜底
 const CDR_LE_HEADER: [u8; 4] = [0, 1, 0, 0];
@@ -235,45 +241,8 @@ impl Session {
         let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
         let service = qualify(&transport, name)?;
-        let blocking = transport.clone();
-        let entity_service = service.clone();
-        let type_info = srv.type_info.clone();
-        let (querier, token, gid) = transport::blocking(move || {
-            let node = blocking.node();
-            let entity = EndpointEntity {
-                id: node.next_entity_id(),
-                node: Some(node.node_entity().clone()),
-                kind: EndpointKind::Client,
-                topic: entity_service,
-                type_info: Some(type_info),
-                qos: Default::default(),
-            };
-            let format = node.keyexpr_format();
-            let session = node.session();
-            let querier = session
-                .declare_querier((*format.topic_key_expr(&entity)?).clone())
-                .target(QueryTarget::AllComplete)
-                .consolidation(ConsolidationMode::None)
-                .timeout(CALL_TIMEOUT_MAX + QUERY_TIMEOUT_MARGIN)
-                .wait()?;
-            let token = session.liveliness().declare_token((*format.liveliness_key_expr(&entity, &session.zid())?).clone()).wait()?;
-            let gid = hiroz::entity::endpoint_gid(&entity).ok_or("客户端实体缺节点身份")?;
-            Ok((querier, token, gid))
-        })
-        .await
-        .map_err(Error::Zenoh)?;
-        Ok(Client {
-            inner: Arc::new(ClientInner {
-                querier,
-                _token: token,
-                gid,
-                sequence: AtomicI64::new(1),
-                service,
-                srv,
-                registry,
-                transport,
-            }),
-        })
+        let endpoint = ClientEndpoint::declare(&transport, &registry, service, srv, QUERY_TIMEOUT).await?;
+        Ok(Client { endpoint: Arc::new(endpoint) })
     }
 }
 
@@ -402,49 +371,88 @@ impl Worker {
     }
 }
 
-/// 通用服务客户端. 克隆共享; 最后一个 drop 即撤销 (撤 querier 与 token).
-#[derive(Clone)]
-pub struct Client {
-    inner: Arc<ClientInner>,
-}
-
-struct ClientInner {
+/// 客户端点 (querier 与 SC token). drop 即撤销.
+pub(crate) struct ClientEndpoint {
     querier: Querier<'static>,
     _token: LivelinessToken,
     gid: GidArray,
     sequence: AtomicI64,
-    service: String,
-    srv: SrvType,
+    /// 带首 `/` 的服务名
+    pub service: String,
+    pub srv: SrvType,
     registry: Arc<Registry>,
     // 在 querier 与 token 之后 drop
     transport: Transport,
 }
 
-impl Client {
-    /// 带首 `/` 的服务名
-    pub fn name(&self) -> &str {
-        &self.inner.service
+/// 收到的一个应答.
+pub(crate) struct Reply {
+    pub payload: Vec<u8>,
+    /// 应答方的 zenoh 会话; 对端没带为 None
+    pub server: Option<ZenohId>,
+}
+
+impl ClientEndpoint {
+    /// `service` 须是补全过的服务名. 查询超时为 `query_timeout`, 不受会话配置影响.
+    pub async fn declare(
+        transport: &Transport,
+        registry: &Arc<Registry>,
+        service: String,
+        srv: SrvType,
+        query_timeout: Duration,
+    ) -> Result<ClientEndpoint, Error> {
+        let (blocking, topic, type_info) = (transport.clone(), service.clone(), srv.type_info.clone());
+        let (querier, token, gid) = transport::blocking(move || {
+            let node = blocking.node();
+            let entity = EndpointEntity {
+                id: node.next_entity_id(),
+                node: Some(node.node_entity().clone()),
+                kind: EndpointKind::Client,
+                topic,
+                type_info: Some(type_info),
+                qos: Default::default(),
+            };
+            let format = node.keyexpr_format();
+            let session = node.session();
+            let querier = session
+                .declare_querier((*format.topic_key_expr(&entity)?).clone())
+                .target(QueryTarget::AllComplete)
+                .consolidation(ConsolidationMode::None)
+                .timeout(query_timeout)
+                .wait()?;
+            let token_key = (*format.liveliness_key_expr(&entity, &session.zid())?).clone();
+            let token = session.liveliness().declare_token(token_key).wait()?;
+            let gid = hiroz::entity::endpoint_gid(&entity).ok_or("客户端实体缺节点身份")?;
+            Ok((querier, token, gid))
+        })
+        .await
+        .map_err(Error::Zenoh)?;
+        Ok(ClientEndpoint {
+            querier,
+            _token: token,
+            gid,
+            sequence: AtomicI64::new(1),
+            service,
+            srv,
+            registry: registry.clone(),
+            transport: transport.clone(),
+        })
     }
 
-    /// `包/srv/类型`
-    pub fn srv_type(&self) -> &str {
-        &self.inner.srv.name
+    /// 现在图里的服务端.
+    pub fn servers(&self) -> Servers {
+        Servers::now(&self.transport, &self.service, &self.srv.type_info)
     }
 
-    /// 图里有没有服务端 (同名, 类型与其 hash 一致; 只看 SS token).
-    pub fn service_is_ready(&self) -> bool {
+    pub fn is_ready(&self) -> bool {
         !self.servers().is_empty()
     }
 
-    fn servers(&self) -> Servers {
-        Servers::now(&self.inner.transport, &self.inner.service, &self.inner.srv.type_info)
-    }
-
-    /// 等到有服务端 (只看 SS token); `timeout` 为 None 时一直等. 超时为 false.
-    pub async fn wait_for_service(&self, timeout: Option<Duration>) -> bool {
-        let ready = self.inner.transport.graph_until(|| self.service_is_ready());
+    /// 等到有服务端; 超时为 false, None 为一直等.
+    pub async fn wait_ready(&self, timeout: Option<Duration>) -> bool {
+        let ready = self.transport.graph_until(|| self.is_ready());
         match timeout {
-            Some(timeout) => tokio::time::timeout(timeout, ready).await.is_ok() || self.service_is_ready(),
+            Some(timeout) => tokio::time::timeout(timeout, ready).await.is_ok() || self.is_ready(),
             None => {
                 ready.await;
                 true
@@ -452,49 +460,113 @@ impl Client {
         }
     }
 
+    /// 发出请求, 等 `servers` 的应答 (见 [`Servers::may_have_sent`]), 失败的分类见 [`CallError`]. `servers` 由调用方先查过不为空.
+    /// `timeout` 须短于端点的查询超时, None 为一直等 (查询超时也须不设上限).
+    pub async fn request(
+        &self,
+        payload: Vec<u8>,
+        servers: &Servers,
+        timeout: Option<Duration>,
+    ) -> Result<Reply, Error> {
+        let name = || self.service.clone();
+        let answered = async {
+            self.wait_for_route().await;
+            let sequence = self.sequence.fetch_add(1, Ordering::AcqRel);
+            let attachment = ZBytes::from(Attachment::new(sequence, self.gid));
+            let replies = self.querier.get().payload(payload).attachment(attachment).await.map_err(Error::Zenoh)?;
+            let first = async {
+                while let Ok(reply) = replies.recv_async().await {
+                    let server = reply.replier_id().map(|id| id.zid());
+                    // reply_err 不算应答 (同 rmw_zenoh)
+                    if let Ok(sample) = reply.result()
+                        && servers.may_have_sent(server)
+                    {
+                        return Some(Reply { payload: sample.payload().to_bytes().into_owned(), server });
+                    }
+                }
+                None
+            };
+            let lost = async {
+                servers.gone().await;
+                tokio::time::sleep(SETTLE_TIMEOUT).await;
+            };
+            Ok::<_, Error>(tokio::select! {
+                biased;
+                first = first => first,
+                () = lost => None,
+            })
+        };
+        let started = tokio::time::Instant::now();
+        let reply = match timeout {
+            None => answered.await?,
+            Some(timeout) => {
+                let answered = tokio::time::timeout(timeout, answered).await;
+                answered.map_err(|_| CallError::Timeout { name: name(), timeout })??
+            }
+        };
+        if let Some(reply) = reply {
+            return Ok(reply);
+        }
+        let settled = timeout.map_or(SETTLE_TIMEOUT, |t| t.saturating_sub(started.elapsed()).min(SETTLE_TIMEOUT));
+        let _ = tokio::time::timeout(settled, servers.gone()).await;
+        Err(CallError::ServerLost(name()).into())
+    }
+
+    /// 等到查询能发给服务端, 见 [`ROUTE_TIMEOUT`].
+    async fn wait_for_route(&self) {
+        let has_route = async {
+            while self.querier.matching_status().await.is_ok_and(|status| !status.matching()) {
+                tokio::time::sleep(ROUTE_POLL).await;
+            }
+        };
+        let _ = tokio::time::timeout(ROUTE_TIMEOUT, has_route).await;
+    }
+
+    /// 按定义解应答.
+    pub fn decode(&self, reply: &Reply) -> Result<Value<'static>, Error> {
+        let response = self.registry.decode(&self.srv.response, &reply.payload);
+        Ok(response.map_err(|e| shm::explain(e, &reply.payload, &self.service))?.into_owned())
+    }
+}
+
+/// 通用服务客户端. 克隆共享; 最后一个 drop 即撤销 (撤 querier 与 token).
+#[derive(Clone)]
+pub struct Client {
+    endpoint: Arc<ClientEndpoint>,
+}
+
+impl Client {
+    /// 带首 `/` 的服务名
+    pub fn name(&self) -> &str {
+        &self.endpoint.service
+    }
+
+    /// `包/srv/类型`
+    pub fn srv_type(&self) -> &str {
+        &self.endpoint.srv.name
+    }
+
+    /// 图里有没有服务端 (同名, 类型与其 hash 一致; 只看 SS token).
+    pub fn service_is_ready(&self) -> bool {
+        self.endpoint.is_ready()
+    }
+
+    /// 等到有服务端 (只看 SS token); `timeout` 为 None 时一直等. 超时为 false.
+    pub async fn wait_for_service(&self, timeout: Option<Duration>) -> bool {
+        self.endpoint.wait_ready(timeout).await
+    }
+
     /// 按定义校验并编码请求后调用, 返回应答值树. `timeout` 为 None 或更长时取 [`CALL_TIMEOUT_MAX`].
     /// 请求不合定义为 [`Error::Encode`], 没有服务端为 [`CallError::ServiceUnavailable`], 都什么也不发; 发出后
     /// 时限内没有应答为 [`CallError::Timeout`], 服务端下线为 [`CallError::ServerLost`]; 应答解不了为 [`Error::Decode`].
     pub async fn call(&self, request: &Value<'_>, timeout: Option<Duration>) -> Result<Value<'static>, Error> {
-        let inner = &self.inner;
-        let payload = inner.registry.encode(&inner.srv.request, request)?;
-        let name = || inner.service.clone();
-        let servers = self.servers();
+        let endpoint = &self.endpoint;
+        let payload = endpoint.registry.encode(&endpoint.srv.request, request)?;
+        let servers = endpoint.servers();
         if servers.is_empty() {
-            return Err(CallError::ServiceUnavailable(name()).into());
+            return Err(CallError::ServiceUnavailable(endpoint.service.clone()).into());
         }
         let timeout = timeout.map_or(CALL_TIMEOUT_MAX, |t| t.min(CALL_TIMEOUT_MAX));
-        let sequence = inner.sequence.fetch_add(1, Ordering::AcqRel);
-        let attachment = ZBytes::from(Attachment::new(sequence, inner.gid));
-        let replies = inner.querier.get().payload(payload).attachment(attachment).await.map_err(Error::Zenoh)?;
-        let first = async {
-            while let Ok(reply) = replies.recv_async().await {
-                // reply_err 不算应答 (同 rmw_zenoh)
-                if let Ok(sample) = reply.result() {
-                    return Some(sample.payload().to_bytes().into_owned());
-                }
-            }
-            None
-        };
-        let lost = async {
-            servers.gone().await;
-            tokio::time::sleep(SETTLE_TIMEOUT).await;
-        };
-        let deadline = tokio::time::Instant::now() + timeout;
-        let payload = tokio::select! {
-            biased;
-            first = first => first,
-            () = lost => None,
-            () = tokio::time::sleep_until(deadline) => {
-                return Err(CallError::Timeout { name: name(), timeout }.into());
-            }
-        };
-        let Some(payload) = payload else {
-            let settled = deadline.min(tokio::time::Instant::now() + SETTLE_TIMEOUT);
-            let _ = tokio::time::timeout_at(settled, servers.gone()).await;
-            return Err(CallError::ServerLost(name()).into());
-        };
-        let response = inner.registry.decode(&inner.srv.response, &payload);
-        Ok(response.map_err(|e| shm::explain(e, &payload, &inner.service))?.into_owned())
+        endpoint.decode(&endpoint.request(payload, &servers, Some(timeout)).await?)
     }
 }
