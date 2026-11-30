@@ -245,7 +245,9 @@ async fn run(mut cli: Cli, output: Output) -> Result<ExitCode, Failure> {
     match cli.command {
         Command::Topics { no_rate } => topics::run(&session, output, !no_rate).await,
         Command::Echo { topic, count, timeout } => echo(&session, output, &topic, count, seconds(timeout)).await,
-        Command::Snapshot { topics, out, timeout } => snapshot::run(&session, output, topics, out, seconds(timeout)).await,
+        Command::Snapshot { topics, out, timeout } => {
+            snapshot::run(&session, output, topics, out, seconds(timeout)).await
+        }
         Command::Stats { topics, seconds: s } => stats::run(&session, output, &topics, seconds(s)).await,
         Command::Collect { topics, out, seconds: s, compression, chunk_size, stats_interval } => {
             let args = collect::Args {
@@ -278,9 +280,9 @@ async fn echo(
     let mut received = 0;
     while count.is_none_or(|n| received < n) {
         let message = if received == 0 {
-            tokio::time::timeout(timeout, subscription.recv()).await.map_err(|_| {
-                Failure::new("timeout", format!("{} 秒内没收到 {topic} 的消息", timeout.as_secs_f64()))
-            })?
+            tokio::time::timeout(timeout, subscription.recv())
+                .await
+                .map_err(|_| Failure::new("timeout", format!("{} 秒内没收到 {topic} 的消息", timeout.as_secs_f64())))?
         } else {
             subscription.recv().await
         };

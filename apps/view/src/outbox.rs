@@ -83,7 +83,8 @@ impl Outbox {
         let mut state = self.state.lock().unwrap();
         state.generation += 1;
         let generation = state.generation;
-        let queue = Queue { generation, topic: topic.into(), large: is_large(type_name), frames: VecDeque::new(), dropped: 0 };
+        let queue =
+            Queue { generation, topic: topic.into(), large: is_large(type_name), frames: VecDeque::new(), dropped: 0 };
         if let Some(previous) = state.queues.insert(subscription, queue) {
             state.discard(&previous);
         }
@@ -155,7 +156,11 @@ impl Outbox {
         let (pick, large) = [false, true].into_iter().find_map(|large| {
             let cursor = state.cursors[large as usize];
             let ready = |(id, queue): (&u32, &Queue)| (queue.large == large && !queue.frames.is_empty()).then_some(*id);
-            let pick = state.queues.range(cursor + 1..).find_map(ready).or_else(|| state.queues.range(..=cursor).find_map(ready));
+            let pick = state
+                .queues
+                .range(cursor + 1..)
+                .find_map(ready)
+                .or_else(|| state.queues.range(..=cursor).find_map(ready));
             pick.map(|pick| (pick, large))
         })?;
         let queue = state.queues.get_mut(&pick).unwrap();

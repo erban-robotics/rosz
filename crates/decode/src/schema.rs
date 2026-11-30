@@ -39,7 +39,12 @@ impl Registry {
         let def: &MessageDef = self.get(name).ok_or_else(|| DecodeError::MissingType(name.into()))?;
         let mut lines = Vec::new();
         for constant in &def.constants {
-            lines.push(format!("{} {}={}", base_name(&constant.ty.base), constant.name.trim_end_matches('_'), constant.value));
+            lines.push(format!(
+                "{} {}={}",
+                base_name(&constant.ty.base),
+                constant.name.trim_end_matches('_'),
+                constant.value
+            ));
         }
         if !def.is_empty {
             for field in &def.fields {

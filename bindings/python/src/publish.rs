@@ -32,13 +32,17 @@ impl PyQosProfile {
         let reliable = match reliability {
             "reliable" => true,
             "best_effort" => false,
-            other => return Err(PyValueError::new_err(format!("reliability 应为 reliable 或 best_effort, 实为 {other}"))),
+            other => {
+                return Err(PyValueError::new_err(format!("reliability 应为 reliable 或 best_effort, 实为 {other}")));
+            }
         };
         let transient_local = match durability {
             "volatile" => false,
             "transient_local" => true,
             other => {
-                return Err(PyValueError::new_err(format!("durability 应为 volatile 或 transient_local, 实为 {other}")));
+                return Err(PyValueError::new_err(format!(
+                    "durability 应为 volatile 或 transient_local, 实为 {other}"
+                )));
             }
         };
         Ok(PyQosProfile { inner: QosProfile { reliable, transient_local, depth } })
@@ -57,7 +61,12 @@ impl PyQosProfile {
         if self.inner.transient_local { "transient_local" } else { "volatile" }
     }
     fn __repr__(&self) -> String {
-        format!("QoSProfile(depth={}, reliability={:?}, durability={:?})", self.depth(), self.reliability(), self.durability())
+        format!(
+            "QoSProfile(depth={}, reliability={:?}, durability={:?})",
+            self.depth(),
+            self.reliability(),
+            self.durability()
+        )
     }
 }
 

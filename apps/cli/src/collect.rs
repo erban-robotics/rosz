@@ -25,7 +25,8 @@ pub async fn run(session: &Session, output: Output, args: Args) -> Result<ExitCo
     });
     let topics: Vec<&str> = args.topics.iter().map(String::as_str).collect();
     let options = CollectOptions { compression: args.compression, chunk_size: args.chunk_size };
-    let collector = session.collect(&out, &topics, options).await.map_err(|e| Failure::new("collect", e.to_string()))?;
+    let collector =
+        session.collect(&out, &topics, options).await.map_err(|e| Failure::new("collect", e.to_string()))?;
     if !output.json {
         eprintln!("采集到 {} (Ctrl-C 停止)", out.display());
     }
@@ -78,7 +79,10 @@ fn print_stats(output: Output, stats: &CollectStats, is_final: bool) {
     println!("{}", if is_final { "已封口" } else { "---" });
     for (topic, s) in &stats.topics {
         let latency = s.latency.map_or("-".into(), |l| format!("{:.1} ms", l.p50_ns as f64 / 1e6));
-        println!("{topic}  收 {}  写 {}  缺 {}  重启 {}  延迟中位 {latency}", s.received, s.written, s.gaps, s.publisher_restarts);
+        println!(
+            "{topic}  收 {}  写 {}  缺 {}  重启 {}  延迟中位 {latency}",
+            s.received, s.written, s.gaps, s.publisher_restarts
+        );
     }
     for error in &stats.errors {
         println!("错误: {error}");

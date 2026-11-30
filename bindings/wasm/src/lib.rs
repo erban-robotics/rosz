@@ -144,7 +144,12 @@ fn walk(tree: &JsValue, path: &[String]) -> Result<(JsValue, JsValue), JsError> 
 }
 
 /// 值树写成 JSON; 数值数组与 64 位整数先写 null, 记下路径, 解析后再换成 TypedArray / BigInt.
-fn write_json<'v>(value: &'v Value<'v>, path: &mut Vec<String>, out: &mut String, patches: &mut Vec<(Vec<String>, Patch<'v>)>) {
+fn write_json<'v>(
+    value: &'v Value<'v>,
+    path: &mut Vec<String>,
+    out: &mut String,
+    patches: &mut Vec<(Vec<String>, Patch<'v>)>,
+) {
     let float = |v: f64, out: &mut String| {
         if v.is_finite() { write!(out, "{v:?}").unwrap() } else { out.push_str("null") }
     };

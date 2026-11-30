@@ -69,7 +69,8 @@ fn write_value(value: &Value, indent: usize, out: &mut String) {
         }
         Value::List(items) => {
             let shown: Vec<String> = items.iter().take(ARRAY_FULL_LIMIT).map(scalar_text).collect();
-            let more = if items.len() > ARRAY_FULL_LIMIT { format!(", ... 共 {} 个", items.len()) } else { String::new() };
+            let more =
+                if items.len() > ARRAY_FULL_LIMIT { format!(", ... 共 {} 个", items.len()) } else { String::new() };
             writeln!(out, " [{}{more}]", shown.join(", ")).unwrap();
         }
         Value::Bytes(bytes) => {

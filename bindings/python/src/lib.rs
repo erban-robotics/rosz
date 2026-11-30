@@ -307,7 +307,8 @@ impl Subscription {
     fn recv(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<Option<Message>> {
         let deadline = timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t.max(0.0)));
         loop {
-            let wait = deadline.map_or(SIGNAL_POLL, |d| d.saturating_duration_since(std::time::Instant::now()).min(SIGNAL_POLL));
+            let wait = deadline
+                .map_or(SIGNAL_POLL, |d| d.saturating_duration_since(std::time::Instant::now()).min(SIGNAL_POLL));
             let received = detach(py, || {
                 let mut guard = self.inner.lock().unwrap();
                 let subscription = guard.as_mut()?;
@@ -464,13 +465,7 @@ impl AlignedPair {
             }
             Err(error) => (None, (0, 0), Some(error)),
         };
-        Ok(Some(AlignedFrame {
-            depth_message: depth,
-            color_message: color,
-            depth_image,
-            color_size,
-            error,
-        }))
+        Ok(Some(AlignedFrame { depth_message: depth, color_message: color, depth_image, color_size, error }))
     }
 }
 

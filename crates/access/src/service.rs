@@ -93,7 +93,8 @@ impl SrvType {
         let unknown = || Error::UnknownType(srv_type.into());
         let name = srv_type.trim_matches('/');
         let mut parts = name.split('/');
-        if !(parts.next().is_some() && parts.next() == Some("srv") && parts.next().is_some() && parts.next().is_none()) {
+        if !(parts.next().is_some() && parts.next() == Some("srv") && parts.next().is_some() && parts.next().is_none())
+        {
             return Err(unknown());
         }
         Self::load(registry, name).ok_or_else(unknown)

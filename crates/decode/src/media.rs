@@ -123,7 +123,9 @@ pub fn decode_zstd_depth(data: &[u8]) -> Result<DepthImage, MediaError> {
     let written = DECOMPRESSOR.with_borrow_mut(|cell| {
         let decompressor = match cell {
             Some(d) => d,
-            None => cell.insert(zstd::bulk::Decompressor::new().map_err(|e| MediaError::Corrupt(format!("zstd: {e}")))?),
+            None => {
+                cell.insert(zstd::bulk::Decompressor::new().map_err(|e| MediaError::Corrupt(format!("zstd: {e}")))?)
+            }
         };
         decompressor.decompress_to_buffer(&data[4..], bytes).map_err(|e| MediaError::Corrupt(format!("zstd: {e}")))
     })?;
@@ -147,7 +149,10 @@ pub fn decode_compressed_depth(data: &[u8]) -> Result<DepthImage, MediaError> {
 pub fn decode_png_depth(png: &[u8]) -> Result<DepthImage, MediaError> {
     let (info, buf) = read_png(png, png::Transformations::IDENTITY)?;
     if info.color_type != png::ColorType::Grayscale || info.bit_depth != png::BitDepth::Sixteen {
-        return Err(MediaError::Unsupported(format!("深度 PNG 应为 16 位灰度, 实为 {:?} {:?}", info.color_type, info.bit_depth)));
+        return Err(MediaError::Unsupported(format!(
+            "深度 PNG 应为 16 位灰度, 实为 {:?} {:?}",
+            info.color_type, info.bit_depth
+        )));
     }
     // PNG 内 16 位为大端
     let data = buf.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
@@ -191,8 +196,7 @@ pub enum AlignError {
 impl DepthImage {
     /// 彩色图 `color_w x color_h` 上像素 `(u, v)` 处的深度 (毫米, 0 为无效).
     pub fn at_color_pixel(&self, color_w: u32, color_h: u32, u: u32, v: u32) -> Result<u16, AlignError> {
-        let unaligned =
-            AlignError::Unaligned { depth_w: self.width, depth_h: self.height, color_w, color_h };
+        let unaligned = AlignError::Unaligned { depth_w: self.width, depth_h: self.height, color_w, color_h };
         let (dw, dh) = (self.width, self.height);
         if dw == 0 || dh == 0 || color_w == 0 || color_h == 0 {
             return Err(unaligned);
@@ -304,10 +308,8 @@ fn raw_color(value: &Value) -> Result<RgbImage, MediaError> {
         _ => return Err(MediaError::Unsupported(format!("Image encoding {encoding}"))),
     };
     let (width, height, rows) = rows(value, channels)?;
-    let data = rows
-        .iter()
-        .flat_map(|row| row.chunks_exact(channels as usize).flat_map(|p| order.map(|i| p[i])))
-        .collect();
+    let data =
+        rows.iter().flat_map(|row| row.chunks_exact(channels as usize).flat_map(|p| order.map(|i| p[i]))).collect();
     Ok(RgbImage { width, height, data })
 }
 
@@ -322,7 +324,11 @@ fn raw_depth(value: &Value) -> Result<DepthImage, MediaError> {
             .map(|c| {
                 let bytes = [c[0], c[1], c[2], c[3]];
                 let meters = if big_endian { f32::from_be_bytes(bytes) } else { f32::from_le_bytes(bytes) };
-                if meters.is_finite() && meters > 0.0 { (meters * 1000.0).round().min(u16::MAX as f32) as u16 } else { 0 }
+                if meters.is_finite() && meters > 0.0 {
+                    (meters * 1000.0).round().min(u16::MAX as f32) as u16
+                } else {
+                    0
+                }
             })
             .collect()
     } else {

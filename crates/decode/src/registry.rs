@@ -14,8 +14,8 @@ use crate::action;
 use crate::cdr::{self, DecodeError, Lookup};
 use crate::encode::{self, EncodeError};
 use crate::hash;
-use crate::srv;
 use crate::msg::{self, BaseType, FieldType, MessageDef, ParseError, Primitive, normalize_type_name};
+use crate::srv;
 use crate::value::Value;
 
 include!(concat!(env!("OUT_DIR"), "/builtin.rs"));
@@ -35,7 +35,10 @@ pub enum Decodability {
     /// 没有定义 (或嵌套类型缺定义)
     NoDefinition,
     /// 定义算出的 hash 与发布方声明的不符
-    HashMismatch { expected: String, actual: String },
+    HashMismatch {
+        expected: String,
+        actual: String,
+    },
 }
 
 impl Decodability {

@@ -81,8 +81,19 @@ fn invalid_values_are_rejected_with_field_path() {
     let registry = registry();
     let basic = |field: &str, value: Value<'static>| {
         let mut fields: Vec<(&str, Value<'static>)> = [
-            "bool_value", "byte_value", "char_value", "float32_value", "float64_value", "int8_value", "uint8_value",
-            "int16_value", "uint16_value", "int32_value", "uint32_value", "int64_value", "uint64_value",
+            "bool_value",
+            "byte_value",
+            "char_value",
+            "float32_value",
+            "float64_value",
+            "int8_value",
+            "uint8_value",
+            "int16_value",
+            "uint16_value",
+            "int32_value",
+            "uint32_value",
+            "int64_value",
+            "uint64_value",
         ]
         .into_iter()
         .map(|name| (name, if name == "bool_value" { Value::Bool(true) } else { Value::I64(0) }))
@@ -99,22 +110,39 @@ fn invalid_values_are_rejected_with_field_path() {
         basic("bool_value", Value::I64(1)),
         basic("float32_value", Value::F64(1e300)),
         ("std_msgs/msg/Header", without_frame),
-        ("std_msgs/msg/Header", message(vec![("stamp", stamp()), ("frame_id", Value::String("x".into())), ("extra", Value::I64(0))])),
-        ("std_msgs/msg/Header", message(vec![("stamp", Value::I64(0)), ("frame_id", Value::String("x".into()))])),
         (
-            "sensor_msgs/msg/CameraInfo",
-            camera_info_with("d", Value::F64s(vec![])).with("k", Value::F64s(vec![0.0; 8])),
+            "std_msgs/msg/Header",
+            message(vec![("stamp", stamp()), ("frame_id", Value::String("x".into())), ("extra", Value::I64(0))]),
         ),
+        ("std_msgs/msg/Header", message(vec![("stamp", Value::I64(0)), ("frame_id", Value::String("x".into()))])),
+        ("sensor_msgs/msg/CameraInfo", camera_info_with("d", Value::F64s(vec![])).with("k", Value::F64s(vec![0.0; 8]))),
         ("test_msgs/msg/BoundedSequences", bounded_with("int32_values", Value::I32s(vec![0; 4]))),
         ("test_msgs/msg/Strings", strings_with("bounded_string_value", Value::String("x".repeat(23)))),
-        ("geometry_msgs/msg/Point", message(vec![("x", Value::F64(0.0)), ("y", Value::F64(0.0)), ("z", Value::Bytes(Cow::Borrowed(&[1])))])),
+        (
+            "geometry_msgs/msg/Point",
+            message(vec![("x", Value::F64(0.0)), ("y", Value::F64(0.0)), ("z", Value::Bytes(Cow::Borrowed(&[1])))]),
+        ),
     ];
-    let got: Vec<String> = cases.iter().map(|(ty, v)| registry.encode(ty, v).map_err(|e| e.path().to_owned()).err().unwrap_or_default()).collect();
+    let got: Vec<String> = cases
+        .iter()
+        .map(|(ty, v)| registry.encode(ty, v).map_err(|e| e.path().to_owned()).err().unwrap_or_default())
+        .collect();
     assert_eq!(
         got,
         [
-            "int8_value", "uint8_value", "uint64_value", "int32_value", "bool_value", "float32_value", "frame_id",
-            "extra", "stamp", "k", "int32_values", "bounded_string_value", "z",
+            "int8_value",
+            "uint8_value",
+            "uint64_value",
+            "int32_value",
+            "bool_value",
+            "float32_value",
+            "frame_id",
+            "extra",
+            "stamp",
+            "k",
+            "int32_values",
+            "bounded_string_value",
+            "z",
         ]
     );
 }

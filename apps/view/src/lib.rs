@@ -14,11 +14,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::serve::ListenerExt;
 use axum::extract::{State, WebSocketUpgrade};
 use axum::http::{StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::ListenerExt;
 use rosz_access::Session;
 use rust_embed::RustEmbed;
 use thiserror::Error;
@@ -127,7 +127,10 @@ pub async fn run(session: Session, options: Options) -> Result<(), Error> {
         }
         if !ever_connected {
             if unwatched_since.is_some_and(|since| since.elapsed() >= FIRST_CONNECT_TIMEOUT) {
-                eprintln!("{} 秒内没有页面连上来, 退出 (窗口可能没打开, 或交给了已在运行的浏览器)", FIRST_CONNECT_TIMEOUT.as_secs());
+                eprintln!(
+                    "{} 秒内没有页面连上来, 退出 (窗口可能没打开, 或交给了已在运行的浏览器)",
+                    FIRST_CONNECT_TIMEOUT.as_secs()
+                );
                 break;
             }
             continue;

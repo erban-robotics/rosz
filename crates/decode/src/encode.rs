@@ -184,7 +184,9 @@ impl Writer {
         match base {
             BaseType::Primitive(p) => self.primitive(*p, value),
             BaseType::String { bound } => {
-                let Value::String(s) = value else { return Err(self.error(format!("应为字符串, 实为 {}", describe(value)))) };
+                let Value::String(s) = value else {
+                    return Err(self.error(format!("应为字符串, 实为 {}", describe(value))));
+                };
                 self.check_bound(*bound, s)?;
                 self.length(s.len() + 1)?;
                 self.buf.extend_from_slice(s.as_bytes());
@@ -192,7 +194,9 @@ impl Writer {
                 Ok(())
             }
             BaseType::WString { bound } => {
-                let Value::String(s) = value else { return Err(self.error(format!("应为字符串, 实为 {}", describe(value)))) };
+                let Value::String(s) = value else {
+                    return Err(self.error(format!("应为字符串, 实为 {}", describe(value))));
+                };
                 self.check_bound(*bound, s)?;
                 self.length(s.chars().count())?;
                 for c in s.chars() {

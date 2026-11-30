@@ -15,7 +15,12 @@ fn zero_value_of_service_response() {
     let zero = registry.zero_value("sensor_msgs/srv/SetCameraInfo_Response").unwrap();
     let camera = registry.zero_value("sensor_msgs/msg/CameraInfo").unwrap();
     assert_eq!(
-        (zero, camera.get("k").cloned(), camera.get("d").cloned(), camera.get("roi").and_then(|r| r.get("do_rectify")).cloned()),
+        (
+            zero,
+            camera.get("k").cloned(),
+            camera.get("d").cloned(),
+            camera.get("roi").and_then(|r| r.get("do_rectify")).cloned()
+        ),
         (
             message(vec![("success", Value::Bool(false)), ("status_message", Value::String(String::new()))]),
             Some(Value::F64s(vec![0.0; 9])),

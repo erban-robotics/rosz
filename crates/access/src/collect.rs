@@ -141,7 +141,8 @@ impl Session {
         options: CollectOptions,
     ) -> Result<Collector, CollectError> {
         let path = path.as_ref().to_path_buf();
-        let file = File::create(&path).map_err(|source| CollectError::Create { path: path.display().to_string(), source })?;
+        let file =
+            File::create(&path).map_err(|source| CollectError::Create { path: path.display().to_string(), source })?;
         let compression = match options.compression {
             Compression::None => None,
             Compression::Zstd => Some(mcap::Compression::Zstd),
@@ -542,7 +543,8 @@ mod tests {
     #[test]
     fn duplicate_sample_is_dropped() {
         let (registry, topic) = (Registry::builtin(), topic_state());
-        let accepted: Vec<bool> = [1, 2, 1, 3, 2].iter().map(|&seq| topic.on_arrival(&sample(1_000, seq), &registry)).collect();
+        let accepted: Vec<bool> =
+            [1, 2, 1, 3, 2].iter().map(|&seq| topic.on_arrival(&sample(1_000, seq), &registry)).collect();
         let stats = topic.stats();
         assert_eq!((accepted, stats.received, stats.gaps), (vec![true, true, false, true, false], 3, 0));
     }

@@ -68,9 +68,13 @@ impl Primitive {
 pub enum BaseType {
     Primitive(Primitive),
     /// `string` 或 `string<=N`
-    String { bound: Option<usize> },
+    String {
+        bound: Option<usize>,
+    },
     /// `wstring` 或 `wstring<=N`
-    WString { bound: Option<usize> },
+    WString {
+        bound: Option<usize>,
+    },
     /// 嵌套消息, 全名 `包/msg/类型`
     Message(String),
 }
@@ -182,8 +186,11 @@ const EMPTY_MESSAGE_FIELD: &str = "structure_needs_at_least_one_member";
 /// 解析一条 `.msg`. `name` 为 `包/msg/类型` (也接受 `包/类型`); `.srv` 与 `.action` 拆出的各段用
 /// `包/srv/类型_Request`, `包/action/类型_Goal` 等名.
 pub fn parse(name: &str, text: &str) -> Result<MessageDef, ParseError> {
-    let name = normalize_type_name(name, None)
-        .ok_or_else(|| ParseError { type_name: name.into(), line: 0, reason: "类型名应为 包/msg/类型".into() })?;
+    let name = normalize_type_name(name, None).ok_or_else(|| ParseError {
+        type_name: name.into(),
+        line: 0,
+        reason: "类型名应为 包/msg/类型".into(),
+    })?;
     let package = name.split('/').next().unwrap().to_owned();
     let mut fields = Vec::new();
     let mut constants = Vec::new();

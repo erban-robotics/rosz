@@ -15,7 +15,12 @@ use rosz_access::{EncodeError as RustEncodeError, Value};
 
 use crate::message::{MessageType, object_to_value};
 
-pyo3::create_exception!(rosz, EncodeError, PyValueError, "值不合消息定义 (字段缺失, 多出, 类型不符, 越界等); `path` 为字段路径");
+pyo3::create_exception!(
+    rosz,
+    EncodeError,
+    PyValueError,
+    "值不合消息定义 (字段缺失, 多出, 类型不符, 越界等); `path` 为字段路径"
+);
 
 pyo3::create_exception!(rosz, DecodeError, PyValueError, "收到的服务请求或应答不合定义");
 

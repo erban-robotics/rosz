@@ -29,7 +29,12 @@ fn samples() -> Vec<(String, String, Json, Vec<u8>)> {
     for rmw in ["rmw_zenoh_cpp", "rmw_fastrtps_cpp"] {
         for (case, sample) in &expected {
             let bytes = fs::read(messages().join(format!("golden/{rmw}/{case}.cdr"))).unwrap();
-            out.push((format!("{rmw}/{case}"), sample["type"].as_str().unwrap().into(), sample["value"].clone(), bytes));
+            out.push((
+                format!("{rmw}/{case}"),
+                sample["type"].as_str().unwrap().into(),
+                sample["value"].clone(),
+                bytes,
+            ));
         }
     }
     out
@@ -52,7 +57,9 @@ fn decodes_golden_samples_like_rclpy() {
     let registry = registry();
     let wrong: Vec<_> = samples()
         .into_iter()
-        .filter(|(_, ty, expected, bytes)| registry.decode(ty, bytes).map(|v| v.to_json()).ok().as_ref() != Some(expected))
+        .filter(|(_, ty, expected, bytes)| {
+            registry.decode(ty, bytes).map(|v| v.to_json()).ok().as_ref() != Some(expected)
+        })
         .map(|(case, ..)| case)
         .collect();
     assert_eq!(wrong, Vec::<String>::new());

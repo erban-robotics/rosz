@@ -91,7 +91,8 @@ impl Hub {
         let registry = self.session.registry();
         let mut catalog = self.catalog.lock().unwrap();
         let current: HashSet<_> = topics.iter().map(key_of).collect();
-        let removed: Vec<u32> = catalog.channels.iter().filter(|(k, _)| !current.contains(*k)).map(|(_, c)| c.id).collect();
+        let removed: Vec<u32> =
+            catalog.channels.iter().filter(|(k, _)| !current.contains(*k)).map(|(_, c)| c.id).collect();
         catalog.channels.retain(|k, _| current.contains(k));
         let mut added = Vec::new();
         let mut added_ids = Vec::new();
@@ -105,14 +106,18 @@ impl Hub {
             let json = channel_json(id, topic, &registry);
             added.push(json.clone());
             added_ids.push(id);
-            catalog.channels.insert(key, Channel { id, topic: topic.name.clone(), type_name: topic.type_name.clone(), json });
+            catalog
+                .channels
+                .insert(key, Channel { id, topic: topic.name.clone(), type_name: topic.type_name.clone(), json });
         }
         if !removed.is_empty() {
             let body = text(&json!({"op": "unadvertise", "channelIds": removed}));
             let _ = self.events.send(CatalogEvent::Unadvertise(removed, body));
         }
         if !added.is_empty() {
-            let _ = self.events.send(CatalogEvent::Advertise(added_ids, text(&json!({"op": "advertise", "channels": added}))));
+            let _ = self
+                .events
+                .send(CatalogEvent::Advertise(added_ids, text(&json!({"op": "advertise", "channels": added}))));
         }
     }
 
@@ -185,7 +190,10 @@ impl Hub {
 
     /// 按当前目录与已告知的通道 (`advertised`, 就地更新) 比出差额: 新接上的广播接收端, 新增通道的 `advertise`
     /// (可能为空), 没了的通道的 `unadvertise` (没有为 None). 持目录锁取快照并接广播, 与 [`Hub::refresh`] 不交错.
-    fn catch_up(&self, advertised: &mut HashSet<u32>) -> (broadcast::Receiver<CatalogEvent>, Utf8Bytes, Option<Utf8Bytes>) {
+    fn catch_up(
+        &self,
+        advertised: &mut HashSet<u32>,
+    ) -> (broadcast::Receiver<CatalogEvent>, Utf8Bytes, Option<Utf8Bytes>) {
         let catalog = self.catalog.lock().unwrap();
         let receiver = self.events.subscribe();
         let current: HashSet<u32> = catalog.channels.values().map(|c| c.id).collect();
