@@ -153,6 +153,32 @@ def test_publisher_changes_durability_and_type(peer):
         cache.wait_newer(0, timeout_sec=0)
 
 
+def test_history_is_complete_when_publisher_bursts_while_subscribing(peer):
+    """发布端一建好就连发, 盖过 (重) 订的过程: 这时 zenoh-ext 可能漏掉几条, 再取一次历史补上. 单次不一定碰上, 所以多试几个话题."""
+    rz = rosz.connect()
+    burst = list(range(3, 43))
+    caches, expected = {}, {}
+    for i in range(20):
+        changing, new = f"/cache/burst/changing{i}", f"/cache/burst/new{i}"
+        peer.create(f"volatile{i}", changing)
+        caches[changing], expected[changing] = rz.cache(changing, depth=50), [1, 2, *burst]
+        peer.wait_subscribers(f"volatile{i}", 1)
+        peer.publish(f"volatile{i}", 1, 2)
+        assert wait_until(lambda: contents(caches[changing]) == [1, 2])
+        # 比连发的条数小: 补回来的要能换掉更旧的
+        caches[new], expected[new] = rz.cache(new, depth=30), burst[-30:]
+        for topic in (changing, new):
+            peer.create(topic, topic, depth=50, latched=True)
+            for value in burst:
+                peer.publish(topic, value)
+
+    def incomplete():
+        return {topic: got for topic, cache in caches.items() if (got := contents(cache)) != expected[topic]}
+
+    wait_until(lambda: not incomplete())
+    assert incomplete() == {}
+
+
 def test_wait_newer_rejects_type_without_stamp(peer):
     """类型未知时先等, 得知没有 Header 或解不了就抛, 不等到时限."""
     rz = rosz.connect()
