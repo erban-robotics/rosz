@@ -8,6 +8,7 @@ mod collect;
 mod publish;
 mod service;
 mod session;
+mod shm;
 mod transport;
 
 use std::sync::Arc;
@@ -24,6 +25,7 @@ pub use service::{
 };
 pub use rosz_decode::{Decodability, DecodeError, EncodeError, Registry, Value};
 pub use session::{Session, Subscription, connect, resolve_router};
+pub use shm::set_warning_hook;
 use thiserror::Error;
 use transport::RawSample;
 
@@ -124,7 +126,8 @@ impl Message {
         if let Some(reason) = self.decodability.reason() {
             return Err(MessageError::NotDecodable(reason));
         }
-        Ok(self.registry.decode(&self.type_name, &self.payload)?)
+        let decoded = self.registry.decode(&self.type_name, &self.payload);
+        Ok(decoded.map_err(|e| shm::explain(e, &self.payload, &self.topic))?)
     }
 
     /// 图像消息是彩色还是深度; 非图像消息或解不了为 None.

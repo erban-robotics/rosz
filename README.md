@@ -18,6 +18,12 @@
 
 `--router` (Python 为 `connect(router=...)`) 优先, 其次环境变量 `ROSZ_ROUTER`, 都没有则报错; 不内置默认地址. 写法 `tcp/192.168.1.10:7447`, `192.168.1.10:7447` 或 `192.168.1.10` (端口默认 7447). ROS domain 取 `ROS_DOMAIN_ID` (默认 0). 环境变量 `ZENOH_CONFIG_OVERRIDE` (与 rmw_zenoh 同写法, `键=值;键=值`) 会叠加到连接配置上.
 
+### rmw_zenohd 作 router 时的大消息
+
+router 为 zenoh 1.10.0 / 1.10.1 (如 rmw_zenoh_cpp 0.2.13 的 `rmw_zenohd`), 开着 SHM, 且与 rosz 共享 `/dev/shm` 时, 两端 SHM 握手不兼容 ([zenoh#2883](https://github.com/eclipse-zenoh/zenoh/pull/2883)), 大消息 (默认阈值 3072 字节) 会收成坏载荷. rmw_zenohd 的默认配置关着 SHM, 不受影响; 用 `ZENOH_ROUTER_CONFIG_URI` 换成自己的配置而没写 `shared_memory` 时, SHM 是开的. 绕开: 换用其他版本的 router (如 zenohd 1.7.2), 或在 router 配置里写 `transport: { shared_memory: { enabled: false } }`.
+
+rosz 不关 SHM, 遇到时告警并说明原因: router 开着 admin space 时建会话即告警 (每个 router 一次), 收到坏载荷时再告警 (每个共享内存段一次, 只在 Linux 上认得出), 解码错误也写明原因. 告警 Python 记到 `logging.getLogger("rosz")` (warning), 命令行 (含查看器) 写 stderr, Rust 默认记 `tracing` warn, 可用 `set_warning_hook` 改去处. 查看器页面上的解码错误仍是 "不支持的封装", 原因看启动它的终端.
+
 ## 命令行
 
 终端里为人读格式; stdout 是管道或加 `--json` 时为结构固定的 JSON. 出错时非零退出码, JSON 模式下输出 `{"error": {"kind", "message", "candidates"}}`, 话题写错附最相近的候选.
@@ -178,7 +184,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 | `bindings/wasm` | wasm-bindgen 模块与 npm 包 |
 | `packages/rosz-ui` | 共享可视化 UI 包 `@erban-robotics/rosz-ui` (原 erban-robotics/rosz-ui 仓库, 带历史并入), 见 [其 README](packages/rosz-ui/README.md) |
 | `messages` | 内置 `.msg` / `.srv` 与解码金样本, 见 [messages/README.md](messages/README.md) |
-| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 与服务对端 (`service.py`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
+| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 与服务对端 (`service.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
 | `tests/e2e` | 互通测试 (pytest) |
 
 ## 开发与测试
@@ -207,7 +213,7 @@ scripts/jazzy/e2e.sh                       # 现编 wheel 与 CLI 并跑测试, 
 docker rm -f rosz-jazzy
 ```
 
-换内置 `.msg` 后用 `scripts/jazzy/golden.sh` 重新生成金样本. 采集测试的额外发布端 (晚上线, transient_local, 发布进程重启) 为 `scripts/jazzy/publish_collect.py`, 由测试经 `docker exec` 拉起; 服务测试的 rclpy 对端为 `scripts/jazzy/service.py`, 带 Receipt 回执的 erban 服务 (`messages/test/erban_interfaces`, 取自 erban-caring IDL 草案) 由测试调 `scripts/jazzy/erban_interfaces.sh` 在容器里现编 (几秒, 不进 setup.sh); schema 对照 `tests/e2e/message_schema.json` 用 `tests/e2e/gen_message_schema.py` 从 erban-caring 录制器重新生成 (用法见其开头).
+换内置 `.msg` 后用 `scripts/jazzy/golden.sh` 重新生成金样本. 采集测试的额外发布端 (晚上线, transient_local, 发布进程重启) 为 `scripts/jazzy/publish_collect.py`, 由测试经 `docker exec` 拉起; SHM 告警测试用 `scripts/jazzy/shm_router.sh` 另起断网的容器 `<容器名>-shm` (docker 须允许 `--ulimit memlock=-1`), 测完即删; 服务测试的 rclpy 对端为 `scripts/jazzy/service.py`, 带 Receipt 回执的 erban 服务 (`messages/test/erban_interfaces`, 取自 erban-caring IDL 草案) 由测试调 `scripts/jazzy/erban_interfaces.sh` 在容器里现编 (几秒, 不进 setup.sh); schema 对照 `tests/e2e/message_schema.json` 用 `tests/e2e/gen_message_schema.py` 从 erban-caring 录制器重新生成 (用法见其开头).
 
 查看器前端须先构建, 产物 (`apps/view/web/dist`) 在编译 `rosz` 时编进二进制; 未构建时页面只提示先构建. 查看器协议不写自动化测试, 靠手动验收 (可用上面的 jazzy 容器发布):
 

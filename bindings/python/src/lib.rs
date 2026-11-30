@@ -453,8 +453,19 @@ pub(crate) fn to_python<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'
     })
 }
 
+/// rosz 的诊断告警记到 Python logging (logger "rosz"). 解释器在退出时不记.
+fn log_warning(text: &str) {
+    Python::try_attach(|py| {
+        let logger = py.import("logging").and_then(|m| m.call_method1("getLogger", ("rosz",)));
+        if let Err(e) = logger.and_then(|l| l.call_method1("warning", (text,))) {
+            e.print(py);
+        }
+    });
+}
+
 #[pymodule]
 fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    rosz_access::set_warning_hook(log_warning);
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("TopicNotFound", m.py().get_type::<TopicNotFound>())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;

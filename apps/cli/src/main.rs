@@ -153,6 +153,7 @@ pub fn seconds(s: f64) -> Duration {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> ExitCode {
+    rosz_access::set_warning_hook(|text| eprintln!("警告: {text}"));
     let cli = Cli::parse();
     let output = Output { json: cli.json || !std::io::stdout().is_terminal() };
     match run(cli, output).await {

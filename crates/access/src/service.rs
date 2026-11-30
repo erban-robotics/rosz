@@ -31,7 +31,7 @@ use rosz_decode::msg::{Array, BaseType, FieldType, Primitive};
 
 use crate::session::Session;
 use crate::transport::{self, Transport};
-use crate::{Error, Registry, Value};
+use crate::{Error, Registry, Value, shm};
 
 /// 查询超时: 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s). `call` 不给超时时最多等这么久.
 pub const QUERY_TIMEOUT: Duration = Duration::from_secs(600);
@@ -338,6 +338,7 @@ impl Worker {
         let request = match self.registry.decode(&self.srv.request, payload) {
             Ok(request) => request.into_owned(),
             Err(e) => {
+                let e = shm::explain(e, payload, &self.service);
                 let message = format!("请求不合 {}: {e}", self.srv.request);
                 self.fail(FailureKind::BadRequest, message.clone(), None);
                 return self.failure_response(RECEIPT_INVALID_REQUEST, &message, &[]);
@@ -499,6 +500,7 @@ impl Client {
             None => first.await,
         };
         let Some(payload) = payload else { return Ok(None) };
-        Ok(Some(inner.registry.decode(&inner.srv.response, &payload)?.into_owned()))
+        let response = inner.registry.decode(&inner.srv.response, &payload);
+        Ok(Some(response.map_err(|e| shm::explain(e, &payload, &inner.service))?.into_owned()))
     }
 }
