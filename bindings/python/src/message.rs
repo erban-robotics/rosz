@@ -205,6 +205,15 @@ impl MessageType {
         Ok(handle.cast::<TypeHandle>()?.get().0.clone())
     }
 
+    /// `object` 是类型对象时给出其类型. 只认类本身的实例: 使用方派生的子类可能把字段换成 property, 读它会跑 Python 代码.
+    pub(crate) fn of_instance(object: &Bound<'_, PyAny>) -> Option<Arc<MessageType>> {
+        MessageType::of(object.cast().ok()?).ok().filter(|message_type| message_type.class.is(object.get_type()))
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|f| &*f.name == name)
     }
@@ -262,16 +271,12 @@ impl MessageType {
 }
 
 /// `object` 是类型对象时转值树, 否则为 None. `expected` 为该处应有的类型, 已知时类型名须相同.
-/// 只认类本身的实例: 使用方派生的子类可能把字段换成 property, 读它会跑 Python 代码.
 pub(crate) fn object_to_value(
     object: &Bound<'_, PyAny>,
     expected: Option<&MessageType>,
     path: &mut Vec<String>,
 ) -> Option<Result<Value<'static>, String>> {
-    let message_type = MessageType::of(object.cast().ok()?).ok()?;
-    if !message_type.class.is(object.get_type()) {
-        return None;
-    }
+    let message_type = MessageType::of_instance(object)?;
     if let Some(expected) = expected.filter(|expected| expected.name != message_type.name) {
         return Some(Err(format!("应为消息 {}, 实为 {}", expected.name, message_type.name)));
     }

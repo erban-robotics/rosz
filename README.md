@@ -242,6 +242,36 @@ handler (与 `on_failure`) 在一个线程里跑, `accept` 与 `on_cancel` 登�
 
 `destroy(timeout_sec=5.0)` (出 `with` 时同此) 先拒绝新 goal, 置在途 goal 的 `cancel_requested` 并调 `on_cancel` 登记的函数 (状态转 CANCELING), 在时限内等它结束并把结果发给已在等的各方, 再撤销. 到时限就撤销返回: 不打断 handler, 其结果丢弃 (记日志), rosz 的调用方据 token 消失得知 server 下线, rclpy 的会一直等. 在自己的 handler, `accept`, `on_failure` 或 `on_cancel` 登记的函数里调时不等, 撤销在后台照样进行.
 
+### TF
+
+```python
+tf = rz.tf()                                 # 首次调用时订阅 /tf 与 /tf_static, 此后一直收; 同一会话共用一份, 配合 rosz.shared() 即一个进程一份
+t = tf.lookup("base", "camera", msg.header.stamp, timeout_sec=0.5)   # geometry_msgs/msg/TransformStamped 类型对象, 把 camera 里的坐标换到 base 里
+t.header.frame_id, t.child_frame_id          # "base", "camera"; t.header.stamp 为所取的时刻
+tf.lookup("base", "camera")                  # 最新
+
+point_in_base = rosz.transform_point(t, point)    # Point 或 PointStamped
+pose_in_base = rosz.transform_pose(t, pose)       # Pose 或 PoseStamped
+points_in_base = points @ rosz.as_matrix(t)[:3, :3].T + rosz.as_matrix(t)[:3, 3]   # as_matrix 为 4x4 float64; points 为 (N, 3) 数组
+
+try:
+    tf.lookup("base", "camera", stamp_ns, timeout_sec=0.5)
+except rosz.Extrapolation as error:          # 还有 rosz.FrameNotFound, rosz.NotConnected, 都是 rosz.TransformError 子类
+    print(error.frame, error.earliest_ns, error.latest_ns)   # 链上缺变换的那一段的子坐标系, 与这一段现有变换的时刻范围 (含两端)
+```
+
+语义与数值逐项对照 jazzy 的 tf2 (0.36.23), 互通测试把同一份变换喂给两边来比:
+
+- 时刻: `time` 为 `None`, `builtin_interfaces/msg/Time` 类型对象或整数 (含 numpy 整数) 纳秒. `None` 为最新, 0 (如没填的 `stamp`) 也是: 取链上各动态段最新时刻里最早的一个, 不是各段各取自己的最新. 链上全是静态变换时 `header.stamp` 为 0. 指定时刻时平移线性插值, 旋转 slerp (取短弧), 不外推; 前后两条的父坐标系不同时不插值, 用前一条. 静态变换任何时刻都有效. 两个坐标系同名时总是单位变换, 不管有没有此坐标系. 浮点, bool 与别的类型抛 `TypeError`, 负数与超出 Time (int32 秒) 的抛 `ValueError`.
+- 失败: 没收到过此坐标系或树有环为 `FrameNotFound` (tf2 `LookupException`), 不连通为 `NotConnected` (`ConnectivityException`), 缺该时刻的变换为 `Extrapolation` (`ExtrapolationException`). 坐标系名为空或以 `/` 开头是用法不对, 立即抛 `ValueError` (tf2 为 `InvalidArgumentException`, 属于 `TransformException`, 且会先等到时限).
+- 等待: 查不到时最多等 `timeout_sec` 秒, 每收到变换即重查 (tf2_ros 每 20 ms 查一次), 到时限抛当时的那种失败; 为 0 不等. 等待中释放 GIL, 可 Ctrl-C. 刚启动时缓存是空的, 靠等待覆盖.
+- 缓存: 动态变换保留 10 s, 按各子坐标系自己最新的时刻算, 不看系统时钟, 收到下一条时才清理, 所以停发后留着的不会过期. 静态变换不过期, 发布端下线后仍有效; 先后上线或重启的发布端的静态变换都收得到, 同一子坐标系以后到的为准. 同一子坐标系先后从 `/tf` 与 `/tf_static` 收到时, 丢掉原来那种.
+- 乱序到达的按时刻插到中间; 同一时刻的不同值都留着, 一般用后到的 (查到的恰是范围最早一端时用先到的, 同 tf2). 比已有的最新一条早 10 s 以上的不收.
+- 系统时钟往回跳: 不清空缓存 (tf2 只在仿真时间回跳时清). 跳回不足 10 s 时新变换照收, 但 "最新" 仍是跳之前的; 超过 10 s 时新变换都不收, 直到时钟追上. 要立即恢复就另建会话或重启进程.
+- 收到的名字去掉开头的一个 `/`. 没归一化的四元数归一化后收下. 四元数全零, 含 NaN, 父子同名或名字为空的不收. 不收的变换每个子坐标系每种原因只告警一次 (Python 为 logger "rosz"; tf2 每条都记).
+
+`transform_point` 与 `transform_pose` 只收类型对象, 返回同类型的新对象, 输入不变. 带 header 的只把 `frame_id` 换成变换的, `stamp` 保留输入的 (tf2 的 `do_transform_*` 连 `stamp` 也换成变换的); 都不核对输入的 `frame_id` 是不是变换的 `child_frame_id` (同 tf2). 四元数不必归一化, 全零的当作不旋转 (同 tf2), 结果是归一化的.
+
 ### 共享会话与进程退出
 
 同一进程里的多个使用方用 `rosz.shared()` 共用一个会话, 不必各自 `connect`:
@@ -255,7 +285,7 @@ rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv / .action 目�
 
 进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务的调用方得到 `ServerLost`; 要等就先 `destroy()`. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
 
-按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务调用失败抛 `rosz.CallError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
+按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务调用失败抛 `rosz.CallError`, 查不到变换抛 `rosz.TransformError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
 
 ## Rust
 
@@ -270,6 +300,8 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
 
+TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
+
 `rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
 
 ## 浏览器 (WASM)
@@ -281,14 +313,14 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 | 目录 | 内容 |
 |---|---|
 | `crates/decode` | `rosz-decode`: `.msg` 注册表, XCDR1 解码与编码, RIHS01, MCAP schema 文本, 媒体解码 (JPEG 在 `jpeg` 开关后) |
-| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP), 服务与 action server |
+| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP), 服务, action server 与 TF |
 | `apps/cli` | `rosz` 命令行 |
 | `apps/view` | `rosz-view`: 查看器后端 (`rosz view`); `web/` 为前端 (Vite + React + rosz-ui 源码), 构建产物编进二进制 |
 | `bindings/python` | PyO3 wheel |
 | `bindings/wasm` | wasm-bindgen 模块与 npm 包 |
 | `packages/rosz-ui` | 共享可视化 UI 包 `@erban-robotics/rosz-ui` (原 erban-robotics/rosz-ui 仓库, 带历史并入), 见 [其 README](packages/rosz-ui/README.md) |
 | `messages` | 内置 `.msg` / `.srv` / `.action` 与解码金样本, 见 [messages/README.md](messages/README.md) |
-| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 服务对端 (`service.py`) 与 action 对端 (`action.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
+| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`), 服务对端 (`service.py`), action 对端 (`action.py`) 与 tf2_ros 对端 (`tf.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
 | `tests/e2e` | 互通测试 (pytest) |
 
 ## 开发与测试

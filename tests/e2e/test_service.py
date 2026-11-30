@@ -282,6 +282,8 @@ subscription = session.subscribe(["/joint_states"])
 forever(lambda: subscription.recv().value)
 missing = session.create_client(TYPE, "/rosz/exit/missing")
 forever(missing.wait_for_service)
+tf = session.tf()
+forever(lambda: tf.lookup("nowhere", "never", timeout_sec=1000))
 assert all(event.wait(10) for event in running)
 print("退出", flush=True)
 """

@@ -1,8 +1,10 @@
 //! rosz 接入: 不装 ROS, 直连 Zenoh router 发现与订阅 rmw_zenoh 的 ROS 2 话题, 按内置 `.msg` 解码.
 //!
 //! 对外 API: [`connect`], [`Session::topics`], [`Session::latest`], [`Session::subscribe`], [`Session::create_publisher`],
-//! [`Session::collect`], [`Session::create_service`], [`Session::create_client`], [`Session::create_action_server`].
-//! 取消息的预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误); 服务调用的失败为 [`CallError`].
+//! [`Session::collect`], [`Session::create_service`], [`Session::create_client`], [`Session::create_action_server`],
+//! [`Session::tf`].
+//! 取消息的预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误); 服务调用的失败为 [`CallError`],
+//! 查不到变换为 [`TransformError`].
 
 mod action;
 mod call;
@@ -12,6 +14,8 @@ mod publish;
 mod service;
 mod session;
 mod shm;
+mod tf;
+mod transform;
 mod transport;
 
 use std::sync::Arc;
@@ -32,7 +36,9 @@ pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registr
 pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
 pub use session::{Session, Subscription, connect, resolve_router};
 pub use shm::set_warning_hook;
+pub use tf::TfBuffer;
 use thiserror::Error;
+pub use transform::{Transform, TransformError, TransformStamped};
 use transport::RawSample;
 
 /// 环境变量: router 地址, `--router` 未给时用
@@ -52,6 +58,9 @@ pub enum Error {
     Encode(#[from] EncodeError),
     #[error(transparent)]
     Call(#[from] CallError),
+    /// 查不到变换, 见 [`TfBuffer::lookup`]
+    #[error(transparent)]
+    Transform(#[from] TransformError),
     /// 收到的数据不合定义 (如服务应答)
     #[error(transparent)]
     Decode(#[from] DecodeError),
