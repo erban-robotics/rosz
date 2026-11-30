@@ -4,6 +4,7 @@
 //! 服务调用失败抛 `CallError` 的子类, 查不到变换抛 `TransformError` 的子类; 程序错误 (话题不存在, 用法不对) 与连接失败也抛异常.
 
 mod action;
+mod cache;
 mod callback;
 mod collect;
 mod exit;
@@ -13,7 +14,7 @@ mod service;
 mod tf;
 mod value;
 
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use numpy::{PyArray1, PyArrayMethods};
@@ -214,6 +215,13 @@ impl Session {
         tf::open(py, self)
     }
 
+    /// `topic` 的缓存订阅, 后台收进来, 留最近 `depth` 条. 还没有发布端也能建. 同一会话同一话题共用一份, 深度取最大;
+    /// 要一直收就留着返回的对象, 没人引用即退订. `depth` 小于 1 或话题名不合法抛 ValueError, 见 README "缓存订阅".
+    #[pyo3(signature = (topic, depth=1))]
+    fn cache(&self, py: Python<'_>, topic: String, depth: usize) -> PyResult<cache::Cache> {
+        cache::open(py, self, topic, depth)
+    }
+
     fn __repr__(&self) -> String {
         format!("<rosz.Session {} 个话题>", self.inner.topics().len())
     }
@@ -315,13 +323,13 @@ impl Subscription {
 /// 一条消息. `value` 按需解码并缓存.
 #[pyclass(module = "rosz", frozen)]
 struct Message {
-    inner: rosz_access::Message,
+    inner: Arc<rosz_access::Message>,
     value: OnceLock<Option<Py<PyAny>>>,
 }
 
 impl Message {
-    fn new(inner: rosz_access::Message) -> Self {
-        Message { inner, value: OnceLock::new() }
+    fn new(inner: impl Into<Arc<rosz_access::Message>>) -> Self {
+        Message { inner: inner.into(), value: OnceLock::new() }
     }
 }
 
@@ -495,6 +503,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     service::register(m)?;
     action::register(m)?;
     tf::register(m)?;
+    cache::register(m)?;
     exit::register(m)?;
     Ok(())
 }
