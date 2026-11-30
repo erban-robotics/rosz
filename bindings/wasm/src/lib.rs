@@ -16,7 +16,7 @@ pub struct Decoder {
 
 #[wasm_bindgen]
 impl Decoder {
-    /// 含全部内置类型 (common_interfaces jazzy + audio_common_msgs + erban 自定义).
+    /// 含全部内置类型 (common_interfaces jazzy + nav2_msgs + map_msgs + audio_common_msgs + erban 自定义).
     #[wasm_bindgen(constructor)]
     pub fn new() -> Decoder {
         Decoder { registry: Registry::builtin() }
@@ -46,9 +46,13 @@ impl Decoder {
         self.registry.header_stamp(name, payload)
     }
 
-    /// 解码 CDR (含 4 字节封装头), 返回 `{ tree, arrays }`.
-    pub fn decode(&self, name: &str, payload: &[u8]) -> Result<Object, JsError> {
-        let value = self.registry.decode(name, payload).map_err(|e| JsError::new(&e.to_string()))?;
+    /// 解码 CDR (含 4 字节封装头), 返回 `{ tree, arrays }`. `omit` 为不要的字段名 (任意层级), 结果里没有它们:
+    /// 每个数值数组都要跨 JS 边界放一次, 数千个子消息各带用不到的数组时 (如 MarkerArray 的贴图与网格) 耗时全在这上面.
+    pub fn decode(&self, name: &str, payload: &[u8], omit: Option<Vec<String>>) -> Result<Object, JsError> {
+        let mut value = self.registry.decode(name, payload).map_err(|e| JsError::new(&e.to_string()))?;
+        if let Some(omit) = omit {
+            drop_fields(&mut value, &omit);
+        }
         let mut json = String::new();
         let mut patches = Vec::new();
         write_json(&value, &mut Vec::new(), &mut json, &mut patches);
@@ -98,6 +102,18 @@ impl Depth {
     #[wasm_bindgen(getter)]
     pub fn data(&self) -> js_sys::Uint16Array {
         js_sys::Uint16Array::from(&self.data[..])
+    }
+}
+
+/// 去掉值树里任意层级上名字在 `omit` 里的字段.
+fn drop_fields(value: &mut Value, omit: &[String]) {
+    match value {
+        Value::Message(fields) => {
+            fields.retain(|(name, _)| !omit.iter().any(|omitted| **omitted == **name));
+            fields.iter_mut().for_each(|(_, field)| drop_fields(field, omit));
+        }
+        Value::List(items) => items.iter_mut().for_each(|item| drop_fields(item, omit)),
+        _ => {}
     }
 }
 
