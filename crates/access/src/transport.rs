@@ -31,7 +31,7 @@ use crate::{Error, Registry, now_ns, shm};
 
 /// keep_last 默认深度 (同 rclpy 默认), 订阅与发布共用
 pub(crate) const DEFAULT_DEPTH: usize = 10;
-/// 补取历史最多等这么久, 见 [`Drain`]. 正常只要一次往返加传历史的时间, 放宽到慢链路上传大消息也够
+/// 补取历史最多等这么久, 见 [`Drain`]. 正常只要一次往返加传历史的时间. 5 s 是估的, 没在慢链路上测过
 const BACKFILL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 在阻塞线程池里跑 hiroz/zenoh 的同步建立调用 (`build()` 等内部 `.wait()`); 任务 panic 也折成 zenoh 错误.
@@ -180,9 +180,10 @@ pub(crate) struct RawSubscriber {
 impl RawSubscriber {
     /// 退订, 并等正在补取的历史都交付 (最多 [`BACKFILL_TIMEOUT`]). 先退订, 等的期间就不会又开始补取.
     pub async fn finish(mut self) {
-        let Some(drain) = self.drain.upgrade() else { return };
-        let sub = self.sub.take();
+        let (drain, sub) = (self.drain.upgrade(), self.sub.take());
         let _ = tokio::task::spawn_blocking(move || drop(sub)).await;
+        // 会话已关则没有
+        let Some(drain) = drain else { return };
         let backfilled = async {
             loop {
                 let finished = drain.backfilled.notified();
