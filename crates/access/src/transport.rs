@@ -44,6 +44,11 @@ pub(crate) fn type_info(registry: &Registry, name: &str) -> Option<TypeInfo> {
     Some(TypeInfo::new(&dds, TypeHash::from_rihs_string(&hash)?))
 }
 
+/// `sensor_msgs::msg::dds_::Image_` -> `sensor_msgs/msg/Image`; 不是 ROS 类型名原样返回.
+pub(crate) fn ros_type(dds_type: &str) -> String {
+    hiroz_schema::type_name::ros_from_dds_strict(dds_type)
+}
+
 /// 按话题归并发布端: 每话题一个代表发布端与发布端个数.
 /// 发布端 durability 不一时以 transient_local 的为代表: 订阅时取得到它缓存的历史.
 pub(crate) fn by_topic(publishers: impl IntoIterator<Item = Endpoint>) -> HashMap<String, (Endpoint, usize)> {
@@ -112,9 +117,9 @@ pub(crate) struct Endpoint {
 }
 
 impl Endpoint {
-    /// `sensor_msgs::msg::dds_::Image_` -> `sensor_msgs/msg/Image`; 不是 ROS 类型名原样返回.
+    /// 见 [`ros_type`].
     pub fn ros_type(&self) -> String {
-        hiroz_schema::type_name::ros_from_dds_strict(&self.dds_type)
+        ros_type(&self.dds_type)
     }
 
     fn type_info(&self) -> TypeInfo {

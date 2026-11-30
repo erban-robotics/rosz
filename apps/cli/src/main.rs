@@ -1,18 +1,20 @@
-//! `rosz`: 不装 ROS 查看与采集 ROS 2 话题. 终端里为人读格式, 管道或 `--json` 时为结构固定的 JSON.
+//! `rosz`: 不装 ROS 查看与采集 ROS 2 话题, 调服务. 终端里为人读格式, 管道或 `--json` 时为结构固定的 JSON.
 
+mod call;
 mod collect;
 mod format;
+mod request;
 mod snapshot;
 mod stats;
 mod topics;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
-use rosz_access::{Error, Registry, Session};
+use rosz_access::{CallError, Error, Registry, Session};
 use serde_json::json;
 
 #[derive(Parser)]
@@ -90,6 +92,16 @@ enum Command {
         #[arg(long)]
         stats_interval: Option<f64>,
     },
+    /// [会写] 调一次服务, 应答打印为一行 JSON. 机器人可能因此动起来
+    ///
+    /// Ctrl-C 或超时后只是不再等应答, 请求照常处理.
+    Call {
+        #[command(flatten)]
+        target: request::Target,
+        /// 从发出到收到应答的最长秒数, 最大 600, 更大按 600
+        #[arg(long, default_value = "60", value_parser = request::parse_timeout)]
+        timeout: Duration,
+    },
     /// 查看器: 以浏览器独立窗口打开 (话题树 + 图像面板), 关窗即退出
     View {
         /// 本机监听端口 (只听 127.0.0.1; 默认 7450, 被占用时随机)
@@ -113,16 +125,34 @@ impl Output {
     }
 }
 
+/// 往 stdout 写一行 JSON 并刷新. 读的一端已关 (如 `| head`) 时丢弃: 不能因此中断正在等的调用.
+pub fn print_line(value: &serde_json::Value) {
+    let mut stdout = std::io::stdout().lock();
+    let _ = writeln!(stdout, "{value}").and_then(|()| stdout.flush());
+}
+
+/// 命令行给的东西有错 (参数, JSON, 没有定义的类型等), 同 clap
+const USAGE_EXIT_CODE: u8 = 2;
+
 /// 子命令失败: 预期内的错误 (话题不存在, 超时, 连接失败) 统一成 JSON 错误与非零退出码.
 pub struct Failure {
     kind: &'static str,
     message: String,
     candidates: Vec<String>,
+    is_usage: bool,
 }
 
 impl Failure {
     pub fn new(kind: &'static str, message: impl Into<String>) -> Self {
-        Failure { kind, message: message.into(), candidates: Vec::new() }
+        Failure { kind, message: message.into(), candidates: Vec::new(), is_usage: false }
+    }
+
+    pub fn usage(kind: &'static str, message: impl Into<String>) -> Self {
+        Failure { is_usage: true, ..Failure::new(kind, message) }
+    }
+
+    pub fn with_candidates(self, candidates: Vec<String>) -> Self {
+        Failure { candidates, ..self }
     }
 }
 
@@ -138,14 +168,19 @@ impl From<Error> for Failure {
             Error::UnknownType(_) => "unknown_type",
             Error::Encode(_) => "encode",
             Error::Decode(_) => "decode",
-            Error::Call(_) => "call",
+            Error::Call(CallError::ServiceUnavailable(_)) => "service_unavailable",
+            Error::Call(CallError::Timeout { .. } | CallError::GoalTimeout { .. }) => "timeout",
+            Error::Call(CallError::ServerLost(_)) => "server_lost",
+            Error::Call(CallError::GoalRejected(_)) => "goal_rejected",
             Error::Transform(_) => "transform",
         };
         let candidates = match &error {
             Error::UnknownTopic { candidates, .. } => candidates.clone(),
             _ => Vec::new(),
         };
-        Failure { kind, message: error.to_string(), candidates }
+        let is_usage =
+            matches!(error, Error::NoRouter | Error::InvalidArgument(_) | Error::UnknownType(_) | Error::Encode(_));
+        Failure { kind, message: error.to_string(), candidates, is_usage }
     }
 }
 
@@ -167,15 +202,20 @@ async fn main() -> ExitCode {
             } else {
                 eprintln!("错误: {}", failure.message);
             }
-            ExitCode::FAILURE
+            if failure.is_usage { ExitCode::from(USAGE_EXIT_CODE) } else { ExitCode::FAILURE }
         }
     }
 }
 
-async fn run(cli: Cli, output: Output) -> Result<ExitCode, Failure> {
+async fn run(mut cli: Cli, output: Output) -> Result<ExitCode, Failure> {
+    // 请求有错时不必连 router
+    let request = match &mut cli.command {
+        Command::Call { target, .. } => request::read(target.request.take())?,
+        _ => serde_json::Value::Null,
+    };
     let mut registry = Registry::builtin();
     for dir in &cli.msg_dirs {
-        registry.add_dir(dir).map_err(|e| Failure::new("msg_dir", e.to_string()))?;
+        registry.add_dir(dir).map_err(|e| Failure::usage("msg_dir", e.to_string()))?;
     }
     let session = Session::open(cli.router.as_deref(), cli.domain, registry).await?;
     match cli.command {
@@ -194,6 +234,7 @@ async fn run(cli: Cli, output: Output) -> Result<ExitCode, Failure> {
             };
             collect::run(&session, output, args).await
         }
+        Command::Call { target, timeout } => call::run(&session, &target, &request, timeout).await,
         Command::View { port, no_open } => rosz_view::run(session, rosz_view::Options { port, open: !no_open })
             .await
             .map(|()| ExitCode::SUCCESS)

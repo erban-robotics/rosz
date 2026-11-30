@@ -15,6 +15,7 @@ rosz-access.workspace = true
 rosz-view.workspace = true
 rosz-decode = { workspace = true, features = ["jpeg", "json"] }
 tokio = { workspace = true, features = ["signal"] }
-serde_json.workspace = true
+# 请求里的浮点数逐位准确
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 clap = { version = "4", features = ["derive", "env"] }
 jpeg-encoder = "0.6"
