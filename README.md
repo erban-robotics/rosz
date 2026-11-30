@@ -242,7 +242,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 ## 开发与测试
 
 ```bash
-cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 188 个消息与 46 个服务 (各含请求/应答/事件) RIHS01 对照 rosidl
+cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 191 个消息, 46 个服务 (各含请求/应答/事件) 与 3 个 action (各含全部派生类型) RIHS01 对照 rosidl
 bindings/wasm/build.sh && node --test bindings/wasm/test/decode.test.mjs
 npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + eslint + vitest
 ```

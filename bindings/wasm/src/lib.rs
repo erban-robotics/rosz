@@ -23,7 +23,8 @@ impl Decoder {
     }
 
     /// 追加一条定义: `name` 为 `包/msg/类型` 时 `text` 按 `.msg` 解析; 为 `包/srv/类型` 时按 `.srv` 解析,
-    /// 登记 `类型_Request`, `类型_Response` (可解码) 与只用于算 hash 的 `类型_Event`, `类型`.
+    /// 登记 `类型_Request`, `类型_Response` (可解码) 与只用于算 hash 的 `类型_Event`, `类型`; 为 `包/action/类型` 时按 `.action` 解析,
+    /// 登记 `类型_FeedbackMessage` 等派生类型.
     #[wasm_bindgen(js_name = addDefinition)]
     pub fn add_definition(&mut self, name: &str, text: &str) -> Result<(), JsError> {
         self.registry.add(name, text).map_err(|e| JsError::new(&e.to_string()))

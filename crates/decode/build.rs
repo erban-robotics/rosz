@@ -1,4 +1,4 @@
-//! 把仓库 `messages/jazzy` 与 `messages/erban` 下的全部 `.msg` 与 `.srv` 编进二进制: 生成 `(类型名, 文本)` 表.
+//! 把仓库 `messages/jazzy` 与 `messages/erban` 下的全部 `.msg`, `.srv` 与 `.action` 编进二进制: 生成 `(类型名, 文本)` 表.
 //! 文本去掉注释与空行再嵌入 (约 130 KB 减到 20 KB, WASM 体积要紧).
 
 use std::fmt::Write as _;
@@ -26,13 +26,13 @@ fn main() {
     fs::write(PathBuf::from(env::var("OUT_DIR").unwrap()).join("builtin.rs"), out).unwrap();
 }
 
-/// 收集 `<root>/<包>/msg/<类型>.msg` 与 `<root>/<包>/srv/<类型>.srv`, 类型名为 `<包>/msg/<类型>` 或 `<包>/srv/<类型>`.
+/// 收集 `<root>/<包>/<种类>/<类型>.<种类>`, 种类为 msg, srv, action; 类型名为 `<包>/<种类>/<类型>`.
 fn collect(root: &Path, entries: &mut Vec<(String, PathBuf)>) {
     let mut packages: Vec<_> = fs::read_dir(root).unwrap().map(|e| e.unwrap().path()).collect();
     packages.sort();
     for package in packages {
         let package_name = package.file_name().unwrap().to_str().unwrap().to_owned();
-        for kind in ["msg", "srv"] {
+        for kind in ["msg", "srv", "action"] {
             let Ok(files) = fs::read_dir(package.join(kind)) else { continue };
             for file in files {
                 let path = file.unwrap().path().canonicalize().unwrap();

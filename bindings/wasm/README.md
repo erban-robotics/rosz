@@ -12,5 +12,5 @@ const { tree, arrays } = decoder.decode("sensor_msgs/msg/JointState", cdrBytes);
 const depth = decodeDepth("16UC1; zstd", compressedImage.data); // { width, height, data: Uint16Array (毫米) }
 ```
 
-- `decoder.addDefinition(name, text)`: 追加定义 (`包/msg/类型` 按 `.msg`, `包/srv/类型` 按 `.srv` 解析, 后者登记 `_Request` / `_Response`); `decoder.rihs01(name)`; `decoder.undecodableReason(name, hash)`; `decoder.sampleTime(name, cdr)` (Header.stamp, 纳秒 BigInt)
+- `decoder.addDefinition(name, text)`: 追加定义 (`包/msg/类型` 按 `.msg`, `包/srv/类型` 按 `.srv` 解析, 登记 `_Request` / `_Response`; `包/action/类型` 按 `.action` 解析, 登记 `_FeedbackMessage` 等); `decoder.rihs01(name)`; `decoder.undecodableReason(name, hash)`; `decoder.sampleTime(name, cdr)` (Header.stamp, 纳秒 BigInt)
 - TypedArray 均拷出 WASM 内存, 内存增长后仍有效

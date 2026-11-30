@@ -1,7 +1,8 @@
-//! `.msg` / `.srv` 注册表: 编译期内置 common_interfaces jazzy 全套 (含其 `.srv`) 与 erban 自定义类型, 运行时可追加目录.
+//! `.msg` / `.srv` / `.action` 注册表: 编译期内置 common_interfaces jazzy 全套 (含其 `.srv` 与 `.action`) 与 erban 自定义类型,
+//! 运行时可追加目录.
 //!
 //! `.srv` 登记为 4 个类型 (见 [`crate::srv`]): `包/srv/X_Request` 与 `包/srv/X_Response` 可直接编解码,
-//! `rihs01("包/srv/X")` 为服务的 type hash.
+//! `rihs01("包/srv/X")` 为服务的 type hash. `.action` 登记的派生类型见 [`crate::action`].
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::{fs, io};
 
 use thiserror::Error;
 
+use crate::action;
 use crate::cdr::{self, DecodeError, Lookup};
 use crate::encode::{self, EncodeError};
 use crate::hash;
@@ -74,17 +76,18 @@ impl Registry {
     pub fn builtin() -> Self {
         let mut registry = Self::default();
         for (name, text) in BUILTIN {
-            registry.add(name, text).expect("内置 .msg/.srv 应能解析");
+            registry.add(name, text).expect("内置 .msg/.srv/.action 应能解析");
         }
         registry
     }
 
-    /// 追加一条定义 (同名覆盖). `name` 为 `包/msg/类型` 或 `包/类型` (`.msg` 文本), 或 `包/srv/类型` (`.srv` 文本).
+    /// 追加一条定义 (同名覆盖). `name` 为 `包/msg/类型` 或 `包/类型` (`.msg` 文本), `包/srv/类型` (`.srv` 文本)
+    /// 或 `包/action/类型` (`.action` 文本).
     pub fn add(&mut self, name: &str, text: &str) -> Result<(), ParseError> {
-        let defs = if name.split('/').nth(1) == Some("srv") {
-            srv::parse(name, text)?.into()
-        } else {
-            vec![msg::parse(name, text)?]
+        let defs = match name.split('/').nth(1) {
+            Some("srv") => srv::parse(name, text)?.into(),
+            Some("action") => action::parse(name, text)?,
+            _ => vec![msg::parse(name, text)?],
         };
         for def in defs {
             self.defs.insert(def.name.clone(), def);
@@ -92,7 +95,8 @@ impl Registry {
         Ok(())
     }
 
-    /// 追加目录下全部 `<包>/msg/<类型>.msg` 与 `<包>/srv/<类型>.srv` (递归查找), 返回文件数.
+    /// 追加目录下全部 `<包>/msg/<类型>.msg`, `<包>/srv/<类型>.srv` 与 `<包>/action/<类型>.action` (递归查找),
+    /// 返回文件数.
     pub fn add_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize, LoadError> {
         let mut count = 0;
         let mut stack = vec![dir.as_ref().to_path_buf()];
@@ -105,7 +109,7 @@ impl Registry {
                     continue;
                 }
                 let (Some(stem), Some(parent)) = (entry.file_stem(), entry.parent()) else { continue };
-                let kind = entry.extension().and_then(|e| e.to_str()).filter(|e| *e == "msg" || *e == "srv");
+                let kind = entry.extension().and_then(|e| e.to_str()).filter(|e| ["msg", "srv", "action"].contains(e));
                 let kind = kind.filter(|k| parent.file_name().is_some_and(|d| d == *k));
                 let package = parent.parent().and_then(Path::file_name);
                 if let (Some(kind), Some(package)) = (kind, package) {
@@ -120,7 +124,7 @@ impl Registry {
         Ok(count)
     }
 
-    /// 按 `包/msg/类型`, `包/类型` 或 `包/srv/类型_Request` 等取定义.
+    /// 按 `包/msg/类型`, `包/类型`, `包/srv/类型_Request`, `包/action/类型_Goal` 等取定义.
     pub fn get(&self, name: &str) -> Option<&MessageDef> {
         self.defs.get(normalize_type_name(name, None)?.as_str())
     }
