@@ -137,9 +137,9 @@ def test_call_failures_tell_unsent_from_unknown_outcome(rz):
         killer.start()
         got.append(outcome_of(lambda: client.call({"data": True}, timeout_sec=50)))
         elapsed = time.monotonic() - started
-        killer.join()
-        # 死后再调即没有服务端
+        # ServerLost 之后图里已没有它: 紧接着再调不会又发给死掉的服务端
         got.append(outcome_of(lambda: client.call({"data": True}, timeout_sec=30)))
+        killer.join()
     assert (ready, got, elapsed < 20) == (
         [True, False],
         [rosz.ServiceUnavailable, rosz.CallTimeout, rosz.ServerLost, rosz.ServiceUnavailable],

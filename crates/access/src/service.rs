@@ -39,6 +39,11 @@ pub const CALL_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 /// 查询超时比 `call` 的最长时限多出的余量: 让本地时限总是先到, 查询不经应答就结束时即可断定不是超时
 const QUERY_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
 
+/// 查询结束与服务端 token 消失谁先到不一定, 先到一个后再等另一个这么久.
+/// token 先消失: 它与应答走不同的 zenoh 优先级, 先发出的应答可能后到.
+/// 查询先结束 (服务端进程死掉时就是这样, 实测早约 1 ms): 等 token 消失, 免得调用方紧接着再调时又发给死掉的服务端
+const SETTLE_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// 只有 CDR 封装头 (小端) 的空消息: 零值应答都编不出时的兜底
 const CDR_LE_HEADER: [u8; 4] = [0, 1, 0, 0];
 
@@ -421,11 +426,23 @@ impl Client {
             }
             None
         };
+        let lost = async {
+            servers.gone().await;
+            tokio::time::sleep(SETTLE_TIMEOUT).await;
+        };
+        let deadline = tokio::time::Instant::now() + timeout;
         let payload = tokio::select! {
             biased;
-            first = first => first.ok_or_else(|| CallError::ServerLost(name()))?,
-            () = servers.lost() => return Err(CallError::ServerLost(name()).into()),
-            () = tokio::time::sleep(timeout) => return Err(CallError::Timeout { name: name(), timeout }.into()),
+            first = first => first,
+            () = lost => None,
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(CallError::Timeout { name: name(), timeout }.into());
+            }
+        };
+        let Some(payload) = payload else {
+            let settled = deadline.min(tokio::time::Instant::now() + SETTLE_TIMEOUT);
+            let _ = tokio::time::timeout_at(settled, servers.gone()).await;
+            return Err(CallError::ServerLost(name()).into());
         };
         let response = inner.registry.decode(&inner.srv.response, &payload);
         Ok(response.map_err(|e| shm::explain(e, &payload, &inner.service))?.into_owned())

@@ -11,9 +11,6 @@ use thiserror::Error;
 
 use crate::transport::Transport;
 
-/// 服务端 token 消失后再等应答这么久: token 的撤销与应答走不同的 zenoh 优先级, 先发出的应答可能后到
-const LATE_REPLY_GRACE: Duration = Duration::from_secs(1);
-
 /// 阻塞调用的失败, 各带端点名.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum CallError {
@@ -50,15 +47,14 @@ impl Servers {
         self.endpoints.is_empty()
     }
 
-    /// 等到这批服务端的 token 全部消失 (不看之后才上线的), 再留出后到的应答的时间.
-    pub async fn lost(&self) {
+    /// 等到这批服务端的 token 全部消失 (不看之后才上线的).
+    pub async fn gone(&self) {
         self.transport
             .graph_until(|| {
                 let alive = endpoints(&self.transport, &self.service, &self.type_info);
                 !self.endpoints.iter().any(|endpoint| alive.contains(endpoint))
             })
             .await;
-        tokio::time::sleep(LATE_REPLY_GRACE).await;
     }
 }
 
