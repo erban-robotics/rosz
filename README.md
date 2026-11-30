@@ -2,7 +2,7 @@
 
 不装 ROS 即可读取 ROS 2 (rmw_zenoh) 话题: 直连 Zenoh router, 靠 liveliness token 发现话题, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
 
-支持订阅, 发布, 采集写 MCAP, 服务与 action 的 server 与 client. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
+支持订阅 (含缓存订阅), 发布, 采集写 MCAP, 服务与 action 的 server 与 client. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
 
 ## 安装
 
@@ -360,6 +360,33 @@ except rosz.Extrapolation as error:          # 还有 rosz.FrameNotFound, rosz.N
 
 `transform_point` 与 `transform_pose` 只收类型对象, 返回同类型的新对象, 输入不变. 带 header 的只把 `frame_id` 换成变换的, `stamp` 保留输入的 (tf2 的 `do_transform_*` 连 `stamp` 也换成变换的); 都不核对输入的 `frame_id` 是不是变换的 `child_frame_id` (同 tf2). 四元数不必归一化, 全零的当作不旋转 (同 tf2), 结果是归一化的.
 
+### 缓存订阅
+
+不写回调, 后台收消息进有界缓存, 要用时再取 (类似 ROS 的 `message_filters.Cache`):
+
+```python
+cache = rz.cache("/head/color/compressed", depth=10)   # 默认 depth=1; 留着引用, 没人引用即退订
+msg = cache.latest()                         # 最新一条 rosz.Message, 还没收到过为 None; 不等
+messages = cache.history(5)                  # 最近至多 5 条, 从旧到新; 不等
+
+moved_ns = time.time_ns()                    # 如动作做完的时刻
+msg = cache.wait_newer(moved_ns, timeout_sec=2.0)      # header.stamp 严格晚于它的一条, 超时为 None
+```
+
+- 取到的与 `latest()` / `subscribe()` 的相同, 是 `rosz.Message`: 内容在 `.value`, 另有 `.receive_time_ns`, `image()`, `depth()` 等. 收到时只存原始字节, 访问 `.value` 等时才解码, 没人取的不解码. 解不了的也照样放进缓存, `.value` 为 None, 原因见 `.error`.
+- 每次取都是新的 `Message`, 只共用原始字节 (只读), 各自解码. 所以改一个的 `.value` 不影响别处取到的, 而同一条取两次并访问 `.value` 就解码两次; 同一个 `Message` 的 `.value` 总是同一个对象.
+- `wait_newer` 比的是消息的 `header.stamp` (采样时刻), 不是接收时刻:
+  - 先取缓存里最早到达的符合项, 没有再等. 不保证逐条不漏: 消息可能在取走之前被挤出缓存, stamp 相同或往回走的也会跳过. 每条都要处理就用 `subscribe`.
+  - 时刻取自本机时钟时, 两边的时钟要对齐: 发布端偏快会放过动作前的旧消息, 偏慢会拒掉新的. stamp 为 0 的照常比较.
+  - 类型没有 Header (第一个字段不是 `std_msgs/Header`), 或解不了 (没有定义, hash 不符) 而取不到 stamp 时, 抛 `ValueError` 并写明类型. 还没有过发布端时类型未知, 先等, 得知后再按此判断, 到时限仍未知为 None.
+  - 几个线程可以同时等. 等待中释放 GIL, 可 Ctrl-C, 进程退出时也会返回 (见下面 "共享会话与进程退出").
+- 同一会话同一话题共用一份缓存与一个订阅, 深度取各次的最大值, 放大不丢已有的, 共用期间不缩小. 缓存跟着引用走, 会话不替你留着: 全部 `Cache` 对象都没人引用时在后台退订并丢掉缓存 (按需发布的话题因此停发), 之后再取是空的新缓存, 深度也重新算. 所以不要每次都写 `rz.cache(topic).latest()`. `rosz.shared()` 的会话也一样.
+- 类型定义用这份缓存首次建立时会话的. 之后 `add_msg_dirs` 对它没有影响, 再次 `cache()` 取到的也还是这份, 所以先追加目录再建缓存. 要换成新的定义, 得等全部引用都释放后再建.
+- 还没有发布端也能建, 上线即订; 已有发布端时, 返回时已订上, 但消息 (含历史) 可能稍后才到. 订阅失败记一次告警并在后台重试. 发布端下线后缓存里的仍可取. 同类型的重启后接着收; 只剩别的类型 (含 hash 不同) 的发布端时换订那种, 缓存里已有的留着, `wait_newer` 按新类型判断有没有 Header.
+- QoS 跟着发布端走: 有 transient_local 发布端时取历史, 每个发布端至多 `depth` 条, 之后上线的也补; 原来只有 volatile 的也会改订. 缓存放大时再取一次历史, 补到新的深度. 第一次按 transient_local 订时若发布端正在发, 可能先缺几条, 约 1 s 内再取一次历史补上; 已不在发布端历史里的, 以及发布端在这之前下线的, 补不回来.
+- 顺序: 一般按到达顺序. 重订时重复到达的去掉; 晚到的旧消息 (序号比该发布端已收到的小) 放到该发布端较新的那条之前, 没有较新的就丢掉; 缓存满时只能换掉最旧的一条, 且它须是同一发布端更旧的, 否则也丢掉. 所以晚到的不会让 `latest()` 退回该发布端的旧消息. 不同发布端之间不按时间重排, 所以后上线的发布端补来的历史可以成为最新一条 (同 rclpy). 去重和排序靠 rmw_zenoh 的 attachment, 没有 attachment 的消息在重订时可能重复, 也可能乱序.
+- `depth` 小于 1 或话题名不合法抛 `ValueError`.
+
 ### 共享会话与进程退出
 
 同一进程里的多个使用方用 `rosz.shared()` 共用一个会话, 不必各自 `connect`:
@@ -388,6 +415,8 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; `client.start_goal(goal, 回调)?` 不等接受应答就给出句柄, 不会自动取消, 配合 `handle.cancel_until_settled().await` (取消到有结论) 与 `result` 可以在任何时候取消并确认停下; 回调在自有线程里跑; tokio 运行时要一直开着. 指定节点名用 `Session::open_as(节点名, router, domain, Registry::builtin())`, 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`. 在线的服务与 action 及其类型用 `session.services()` 与 `session.actions()`.
 
+缓存订阅: `session.cache("/joint_states", 10).await?` 后 `cache.latest()`, `cache.history(5)`, `cache.wait_newer(stamp_ns, 超时).await?`, 语义同 Python, 消息为 `Arc<Message>`, 参数不合法或类型取不到 stamp 为 `Error::InvalidArgument`. 会话 `close()` 后缓存里的仍可取, 不再收新的.
+
 TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
 
 `rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
@@ -401,14 +430,14 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 | 目录 | 内容 |
 |---|---|
 | `crates/decode` | `rosz-decode`: `.msg` 注册表, XCDR1 解码与编码, RIHS01, MCAP schema 文本, 媒体解码 (JPEG 在 `jpeg` 开关后) |
-| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP), 服务, action 与 TF |
+| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 缓存订阅, 发布, 采集 (MCAP), 服务, action 与 TF |
 | `apps/cli` | `rosz` 命令行 |
 | `apps/view` | `rosz-view`: 查看器后端 (`rosz view`); `web/` 为前端 (Vite + React + rosz-ui 源码), 构建产物编进二进制 |
 | `bindings/python` | PyO3 wheel |
 | `bindings/wasm` | wasm-bindgen 模块与 npm 包 |
 | `packages/rosz-ui` | 共享可视化 UI 包 `@erban-robotics/rosz-ui` (原 erban-robotics/rosz-ui 仓库, 带历史并入), 见 [其 README](packages/rosz-ui/README.md) |
 | `messages` | 内置 `.msg` / `.srv` / `.action` 与解码金样本, 见 [messages/README.md](messages/README.md) |
-| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`), 服务对端 (`service.py`), action 对端 (`action.py`) 与 tf2_ros 对端 (`tf.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
+| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`), 服务对端 (`service.py`), action 对端 (`action.py`), tf2_ros 对端 (`tf.py`) 与缓存订阅的发布端 (`cache.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
 | `tests/e2e` | 互通测试 (pytest) |
 
 ## 开发与测试

@@ -284,6 +284,8 @@ missing = session.create_client(TYPE, "/rosz/exit/missing")
 forever(missing.wait_for_service)
 tf = session.tf()
 forever(lambda: tf.lookup("nowhere", "never", timeout_sec=1000))
+cache = session.cache("/joint_states")
+forever(lambda: cache.wait_newer(2**62, timeout_sec=1000))
 assert all(event.wait(10) for event in running)
 print("退出", flush=True)
 """

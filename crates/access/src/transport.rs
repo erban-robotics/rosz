@@ -19,7 +19,7 @@ use hiroz::queue::BoundedQueue;
 use hiroz_protocol::qos as wire_qos;
 use zenoh::sample::Sample;
 
-use crate::{Registry, now_ns, shm};
+use crate::{Error, Registry, now_ns, shm};
 
 /// keep_last 默认深度 (同 rclpy 默认), 订阅与发布共用
 pub(crate) const DEFAULT_DEPTH: usize = 10;
@@ -34,6 +34,13 @@ pub(crate) async fn blocking<T: Send + 'static>(
 /// 话题名规范为带首 `/`, 无尾 `/` 的绝对名.
 pub(crate) fn absolute_topic(name: &str) -> String {
     format!("/{}", name.trim_matches('/'))
+}
+
+/// 同 [`absolute_topic`], 并检查合法.
+pub(crate) fn qualify_topic(transport: &Transport, name: &str) -> Result<String, Error> {
+    let node = transport.node().node_entity();
+    hiroz::topic_name::qualify_topic_name(&absolute_topic(name), &node.namespace, &node.name)
+        .map_err(|e| Error::InvalidArgument(format!("话题名 {name} 不合法: {e}")))
 }
 
 /// 注册表里的类型 (`包/msg/X` 或 `包/srv/X`, 须是规范全名) 的 hiroz 类型信息: DDS 类型名 + 由定义算的 RIHS01.
