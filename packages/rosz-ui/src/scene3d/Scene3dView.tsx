@@ -64,7 +64,7 @@ function useRoszWhen(isNeeded: boolean): Rosz | null {
  *
  * - TF树由目录里全部坐标变换通道合成 (不必在`channels`里, 只画`channels`里的); 位姿, 点云, 3D关键点, 栅格, 图形与轨迹按其坐标系经
  *   TF树换算到基座标系, 不在同一棵树上的不画并标出
- * - 基座标系: 给了`frame`即用它, 否则为人在下拉里选的 (仍在树里时), 再否则取坐标系最多的那棵树的根
+ * - 基座标系: 给了`frame`即用它, 否则为人在下拉里选的 (仍在树里时), 再否则为`defaultFrame` (已出现时), 最后取坐标系最多的那棵树的根
  * - 实时数据源下为这些通道 (含全部坐标变换通道) 设需求窗口, 适配器据此订阅; 面板藏起时清掉. 离线由适配器照常写入
  * - 数据更新只重算变了的通道, 视角不复位; 换了图层或基座标系才重新取景
  * - 实时数据源下一帧至多重算一次 (TF可达几百Hz), 坐标变换只留各子坐标系最新的一条 (播放头总在最新处, 旧的画不到)
@@ -74,6 +74,7 @@ export function Scene3dView({
   clock,
   isActive = true,
   frame,
+  defaultFrame,
   onFrameChange,
   syncCamera = false,
   onSyncCameraChange,
@@ -83,6 +84,8 @@ export function Scene3dView({
   clock: PlaybackClock
   isActive?: boolean
   frame?: string
+  // 人没选过时优先用的基座标系; 还没出现在TF树或要画的图层里时不用它, 免得什么都画不出
+  defaultFrame?: string
   onFrameChange?: (frame: string) => void
   syncCamera?: boolean
   onSyncCameraChange?: (syncCamera: boolean) => void
@@ -163,7 +166,7 @@ export function Scene3dView({
   const graph = useMemo(() => frameGraph(transforms, declared), [transforms, declared])
   const [chosenFrame, setChosenFrame] = useState<string | null>(null)
   const baseFrame =
-    frame ?? (chosenFrame !== null && graph.frames.includes(chosenFrame) ? chosenFrame : graph.defaultFrame())
+    frame ?? [chosenFrame, defaultFrame].find((name) => name != null && graph.frames.includes(name)) ?? graph.defaultFrame()
   const isDrawn = (layerFrameNames: string[]) =>
     layerFrameNames.length === 0 ||
     baseFrame === null ||
