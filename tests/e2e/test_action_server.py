@@ -98,6 +98,41 @@ def test_ros2_action_cli_lists_and_calls_rosz_server():
     assert (sent.count("Feedback:"), "Goal finished with status: SUCCEEDED" in sent) == (2, True)
 
 
+def test_sessions_with_own_node_names_are_told_apart_by_ros2_cli():
+    # 单独的 domain, 理由同上; 不与上一条共用, 免得受它留下的会话与 daemon 影响
+    domain = int(os.environ["ROSZ_ROUTER"].rsplit(":", 1)[1]) % 100 + 101
+    in_domain = f"export ROS_DOMAIN_ID={domain};"
+    session = rosz.connect(domain=domain, msg_dirs=[str(REPO / "messages/test")], node_name="with_server")
+    _other = rosz.connect(domain=domain, node_name="other")
+    # shared() 一个进程只有一个, 放在子进程里
+    code = "import rosz, sys; s = rosz.shared(); print('ready', flush=True); sys.stdin.read()"
+    env = {**os.environ, "ROS_DOMAIN_ID": str(domain), "ROSZ_NODE_NAME": "from_env"}
+    shared = subprocess.Popen([sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+    try:
+        assert shared.stdout.readline() == "ready\n"
+        with session.create_action_server(FIBONACCI, "/rosz/named", fibonacci):
+            # 问的是刚起的 daemon, 可能还没发现完
+            deadline = time.monotonic() + 30
+            while True:
+                nodes = sorted(in_container(f"{in_domain} ros2 node list").stdout.splitlines())
+                info = in_container(f"{in_domain} ros2 action info /rosz/named").stdout
+                if (len(nodes) >= 3 and "Action servers: 1" in info) or time.monotonic() > deadline:
+                    break
+    finally:
+        shared.communicate("")
+    assert (nodes, "Action servers: 1" in info) == (["/from_env", "/other", "/with_server"], True), info
+
+
+def test_invalid_node_name_is_rejected_before_connecting():
+    unreachable = "tcp/127.0.0.1:1"
+    for name in ("", "1a", "a-b", "/a", "节点", "a" * 256):
+        with pytest.raises(ValueError, match="节点名"):
+            rosz.connect(unreachable, node_name=name)
+    env = {**os.environ, "ROSZ_ROUTER": unreachable, "ROSZ_NODE_NAME": "a-b"}
+    out = subprocess.run([sys.executable, "-c", "import rosz; rosz.shared()"], capture_output=True, text=True, env=env, timeout=60)
+    assert "ValueError: 节点名" in out.stderr
+
+
 def test_outcome_follows_what_handler_returns(rz, caplog):
     def accept(goal):
         if goal.order < 0:

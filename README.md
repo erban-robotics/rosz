@@ -14,9 +14,11 @@
 - npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.5.0/erban-robotics-rosz-ui-0.5.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
 - Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.5.0" }` (只解码用 `rosz-decode`)
 
-## router 地址
+## router 地址与节点名
 
 `--router` (Python 为 `connect(router=...)`) 优先, 其次环境变量 `ROSZ_ROUTER`, 都没有则报错; 不内置默认地址. 写法 `tcp/192.168.1.10:7447`, `192.168.1.10:7447` 或 `192.168.1.10` (端口默认 7447). ROS domain 取 `ROS_DOMAIN_ID` (默认 0). 环境变量 `ZENOH_CONFIG_OVERRIDE` (与 rmw_zenoh 同写法, `键=值;键=值`) 会叠加到连接配置上.
+
+每个会话在 ROS 图里是一个节点 (根命名空间), 默认叫 `rosz`. Python 用 `connect(node_name="...")` 设, `shared()` 取环境变量 `ROSZ_NODE_NAME` (未设或为空为 `rosz`, `connect` 不看它), Rust 用 `Session::open_as`; 命令行与查看器固定为 `rosz`. 名字须合 ROS 节点名规则 (字母, 数字, 下划线, 不以数字开头, 至多 255 个字符), 不合的在连 router 之前报错 (Python 为 ValueError). 不查重名: 同名会话收发不受影响, 但 `ros2 node info`, `ros2 action info` 等按节点名查询的工具分不清它们, 同一 domain 里有多个会话时各取一个名字.
 
 ### rmw_zenohd 作 router 时的大消息
 
@@ -128,8 +130,17 @@ rosz.message_class("diagnostic_msgs/msg/DiagnosticStatus").ERROR     # 常量在
 - 校验: 构造与赋值时按与发布相同的规则查, 不合抛 `rosz.EncodeError` (未知字段, 类型, 整数越界, 定长数组长度, 有界序列与字符串等; `path` 为字段路径如 `header.stamp.sec`, 未知字段的报错列出合法字段). `msg.字段` 的字段名写错 (读或赋值) 抛 `AttributeError`. `float32` 字段的值收窄到 float32, 与对方收到的一样. 嵌套字段可给类型对象或 dict, dict 须给全该消息的字段; 类型对象的类型名须与字段相同. 直接改数组或 list 的内容不查, 发布时再查. 收到的消息不再校验.
 - 引用还是拷贝: 赋值 (含构造) 时, 本类的对象 (含消息数组的元素) 与 dtype 正好的一维 numpy 数组直接引用, 不拷贝, 之后改原对象也会改到消息; 数组原来只读就仍只读. 其他输入 (list, bytes, 别的 dtype, 多维数组按 C 序展平) 转成新的可写数组, list 总是新建. 收到的消息里的数组可写, 归该消息独占, 不与 rosz 内部共用内存. 发布时编码成一份, 之后改消息不影响已发出的.
 - 字段名是 Python 关键字或 `to_dict`, `type_name` 时, 属性名加后缀 `_` (如 `from_`, `type_name_`; rosidl 不许字段名以 `_` 结尾, 不会再撞). 构造时用属性名或原字段名都行, `to_dict()`, 传入的 dict 与 `EncodeError.path` 一律用原字段名.
-- 同名同类: `message_class` 在本进程已加载的定义里找 (内置的, 与各会话 `msg_dirs` / `add_msg_dirs` 追加的, 同名以后加的为准), 定义不变时总是返回同一个类, 与各会话收到的消息的类相同. 定义指字段, 常量与嵌套类型, 注释与默认值不算. 同名类型被追加的目录换成不同的定义后是另一个类: 之前建的端点与订阅仍给旧类的对象. 新旧类的对象互相赋值, 或发给按另一份定义建的端点时, 按接收方的定义重新校验, 相容才收.
+- 同名同类: `message_class` 在本进程已加载的定义里找 (内置的, 与 `rosz.add_msg_dirs`, 各会话 `msg_dirs` / `add_msg_dirs` 追加的, 同名以后加的为准), 定义不变时总是返回同一个类, 与各会话收到的消息的类相同. 定义指字段, 常量与嵌套类型, 注释与默认值不算. 同名类型被追加的目录换成不同的定义后是另一个类: 之前建的端点与订阅仍给旧类的对象. 新旧类的对象互相赋值, 或发给按另一份定义建的端点时, 按接收方的定义重新校验, 相容才收.
 - 可比较 (`==`: 同一个类且逐字段相等, 数组逐元素), 不可哈希, 不支持 pickle. 派生子类的实例不能发布, 也不能赋给消息字段.
+
+不连 router 也能取类, 用来离线构造与校验请求, 自定义类型先登记目录:
+
+```python
+rosz.add_msg_dirs(["/opt/erban_interfaces"])   # .msg / .srv / .action, 同名类型以后加的为准; 任一目录失败抛 ValueError, 都不登记
+Goal = rosz.message_class("erban_interfaces/action/ExecActionPreset_Goal")
+```
+
+它只登记给 `message_class`, 不给会话: 已有的, 之后 `connect()` 的与 `shared()` 的会话都一样, 能用的自定义类型只看自己的 `msg_dirs` 与 `session.add_msg_dirs()`, 不受进程里别处登记过什么或先后顺序影响. 要收发这些类型, 在会话上也登记同样的目录, 定义相同时类也相同, 离线建好的对象可直接发.
 
 ### 发布
 
@@ -188,11 +199,11 @@ except rosz.CallError:                       # CallTimeout 或 ServerLost: 已�
 
   连接建立时已取得当时的全部服务端, 所以刚 `connect()` 就调不会误报 `ServiceUnavailable`. 没有 "没有服务端就等一会儿" 的参数: 依赖启动顺序的程序在初始化时调一次 `wait_for_service`. rosz 不重试.
 - `call` 的请求不合定义抛 `rosz.EncodeError`, 什么也不发; 应答解不了抛 `rosz.DecodeError` (都是 ValueError 子类). `timeout_sec` 最长 600 s, 为 `None` 时取此值 (同 rmw_zenoh 自带默认配置的 `queries_default_timeout`). 等待中释放 GIL, 可 Ctrl-C. `service_is_ready()` 即时查.
-- 服务名为相对名时补成 `/名` (根命名空间). 服务端与客户端的 token 都挂在节点 `rosz` 下.
+- 服务名为相对名时补成 `/名` (根命名空间). 服务端与客户端的 token 都挂在会话的节点下.
 
 ### action server
 
-rclpy `ActionClient` 与 `ros2 action list / info / send_goal` 都能用. `ros2 action info` 按节点名查端点, 而 rosz 各会话的节点都叫 `rosz`: 同时有几个会话时它报的个数不准, `list` 与 `send_goal` 不受影响. 类型从内置与 `msg_dirs` 追加目录的 `<包>/action/<类型>.action` 运行时解析, goal, result, feedback 都是类型对象 (见上), 给出时也可用给全字段的 dict.
+rclpy `ActionClient` 与 `ros2 action list / info / send_goal` 都能用. `ros2 action info` 按节点名查端点: 同一 domain 里有同名的会话时它仍会数错, 用节点名分开即可 (见 "router 地址与节点名"), `list` 与 `send_goal` 不受影响. 类型从内置与 `msg_dirs` 追加目录的 `<包>/action/<类型>.action` 运行时解析, goal, result, feedback 都是类型对象 (见上), 给出时也可用给全字段的 dict.
 
 ```python
 rz = rosz.connect(msg_dirs=["/opt/erban_interfaces"])
@@ -334,11 +345,11 @@ except rosz.Extrapolation as error:          # 还有 rosz.FrameNotFound, rosz.N
 同一进程里的多个使用方用 `rosz.shared()` 共用一个会话, 不必各自 `connect`:
 
 ```python
-rz = rosz.shared()                           # 首次调用时连接 (router 取 ROSZ_ROUTER), 之后都是同一个; 连不上抛 ConnectionError, 下次再试
+rz = rosz.shared()                           # 首次调用时连接 (router 取 ROSZ_ROUTER, 节点名取 ROSZ_NODE_NAME), 之后都是同一个; 连不上抛 ConnectionError, 下次再试
 rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv / .action 目录, 对之后新建的端点与订阅生效, 同名类型以后加的为准; connect() 的会话也能用
 ```
 
-共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
+两个环境变量只在建会话时读, 共享会话已有之后再改不起作用, 也不会重建. 共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
 
 进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务与 action 的调用方得到 `ServerLost`; 要等就先 `destroy()`. 自己发出的 goal 不会因此取消, 见 action client. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
 
@@ -355,7 +366,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; 回调在自有线程里跑; tokio 运行时要一直开着. 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; 回调在自有线程里跑; tokio 运行时要一直开着. 指定节点名用 `Session::open_as(节点名, router, domain, Registry::builtin())`, 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
 
 TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
 

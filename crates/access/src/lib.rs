@@ -35,7 +35,7 @@ pub use publish::{Publisher, QosProfile};
 pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
 pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value, msg, unknown_field};
 pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
-pub use session::{Session, Subscription, connect, resolve_router};
+pub use session::{DEFAULT_NODE_NAME, Session, Subscription, connect, resolve_router};
 pub use shm::set_warning_hook;
 pub use tf::TfBuffer;
 use thiserror::Error;

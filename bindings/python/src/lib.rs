@@ -21,12 +21,15 @@ use numpy::{PyArray1, PyArrayMethods};
 use pyo3::exceptions::{PyConnectionError, PyIndexError, PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use rosz_access::{AlignError, Error, Registry};
+use rosz_access::{AlignError, DEFAULT_NODE_NAME, Error, Registry};
 
 use exit::{SIGNAL_POLL, block_on_interruptible, detach};
 use message::MessageType;
 
 pyo3::create_exception!(rosz, TopicNotFound, PyLookupError, "话题不存在; `candidates` 为最相近的已知话题");
+
+/// 环境变量: 共享会话的节点名
+const NODE_NAME_ENV: &str = "ROSZ_NODE_NAME";
 
 pub(crate) static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("建 tokio 运行时")
@@ -52,22 +55,30 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
 }
 
 /// 连 Zenoh router. `router` 未给时取环境变量 `ROSZ_ROUTER`; `msg_dirs` 为追加的 `.msg` / `.srv` / `.action` 目录.
+/// `node_name` 为会话在 ROS 图里的节点名, 不合 ROS 节点名规则时不连接, 抛 ValueError.
 #[pyfunction]
-#[pyo3(signature = (router=None, domain=None, msg_dirs=None))]
-fn connect(py: Python<'_>, router: Option<String>, domain: Option<u32>, msg_dirs: Option<Vec<String>>) -> PyResult<Session> {
+#[pyo3(signature = (router=None, domain=None, msg_dirs=None, node_name="rosz"))]
+fn connect(
+    py: Python<'_>,
+    router: Option<String>,
+    domain: Option<u32>,
+    msg_dirs: Option<Vec<String>>,
+    node_name: &str,
+) -> PyResult<Session> {
     callback::start_log_thread(py)?;
     let mut registry = Registry::builtin();
     let msg_dirs = msg_dirs.unwrap_or_default();
     message::load_msg_dirs(&msg_dirs, || msg_dirs.iter().try_for_each(|dir| registry.add_dir(dir).map(drop)))?;
-    let session = detach(py, || RUNTIME.block_on(rosz_access::Session::open(router.as_deref(), domain, registry)))?
-        .map_err(|e| to_py_err(py, e))?;
+    let open = rosz_access::Session::open_as(node_name, router.as_deref(), domain, registry);
+    let session = detach(py, || RUNTIME.block_on(open))?.map_err(|e| to_py_err(py, e))?;
     Ok(Session { inner: session })
 }
 
 /// 进程共享的会话; 进程退出时由 [`exit`] 取走并关闭
 static SHARED: Mutex<Option<rosz_access::Session>> = Mutex::new(None);
 
-/// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`), 之后都返回同一个. 连不上抛异常, 下次调用重连.
+/// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`, 节点名取 `ROSZ_NODE_NAME`, 未设或为空则为 `rosz`),
+/// 之后都返回同一个, 再改环境变量不起作用. 连不上抛异常, 下次调用重连.
 /// 使用方不关, 进程退出时自动关. 自定义类型用 `session.add_msg_dirs()` 追加.
 #[pyfunction]
 fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
@@ -80,7 +91,10 @@ fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
             if let Some(session) = shared.as_ref() {
                 return Ok(session.clone());
             }
-            let session = RUNTIME.block_on(rosz_access::connect(None))?;
+            let node_name = std::env::var_os(NODE_NAME_ENV).unwrap_or_default();
+            let node_name = if node_name.is_empty() { DEFAULT_NODE_NAME.into() } else { node_name.to_string_lossy() };
+            let open = rosz_access::Session::open_as(&node_name, None, None, Registry::builtin());
+            let session = RUNTIME.block_on(open)?;
             Ok(shared.insert(session).clone())
         };
         let inner = detach(py, open)?.map_err(|e| to_py_err(py, e))?;
