@@ -233,6 +233,13 @@ impl ActionClient {
         Ok(GoalHandle { goal })
     }
 
+    /// 发 goal, 不等接受应答就给出句柄, 适合要在任何时候都能取消并确认它停下的调用方 (如命令行).
+    /// 没有发出的失败同 [`ActionClient::call`]; 被拒绝由 [`GoalHandle::result`] 给出, 为 [`CallError::GoalRejected`],
+    /// 此时不调 `done`. 之后不会自动取消, 要停下须自己调 [`GoalHandle::cancel_until_settled`] 或 [`GoalHandle::abandon`].
+    pub fn start_goal(&self, goal: Value<'_>, callbacks: GoalCallbacks) -> Result<GoalHandle, Error> {
+        Ok(GoalHandle { goal: self.start(goal, callbacks)? })
+    }
+
     /// 等到放弃了的 goal 的取消都有结论; 超时为 false. 退出进程前用: 取消只在本进程还在时进行.
     pub async fn wait_for_cancels(&self, timeout: Duration) -> bool {
         let mut canceling = self.inner.canceling.subscribe();
@@ -264,7 +271,7 @@ impl ActionClient {
     }
 }
 
-/// 已被接受的 goal. 克隆共享. drop 不影响 goal.
+/// 已发出的 goal, 除非来自 [`ActionClient::start_goal`], 都已被接受. 克隆共享. drop 不影响 goal.
 #[derive(Clone)]
 pub struct GoalHandle {
     goal: Arc<Goal>,
@@ -298,6 +305,13 @@ impl GoalHandle {
     /// [`CallError::ServiceUnavailable`], 此时 goal 可能仍在执行.
     pub async fn cancel(&self, timeout: Duration) -> Result<CancelOutcome, Error> {
         self.goal.cancel(timeout).await
+    }
+
+    /// 取消到有结论为止, 规则同放弃, 但回调照常调. Ok 的文字说明怎么有结论的 (server 已接受取消, goal 已结束或被拒绝等),
+    /// Err 的说明为什么没能取消. 只有 [`GoalHandle::status`] 到了终态才算停下. 没有总时限, 要限时就放到单独的任务里跑:
+    /// 中途 drop 后不再继续取消.
+    pub async fn cancel_until_settled(&self) -> Result<String, String> {
+        self.goal.cancel_until_settled().await
     }
 
     /// 放弃: 不再调它的回调, 在后台取消到有结论为止 (没能取消则告警). server 拒绝取消时不再试. 立即返回, 要等结论用
