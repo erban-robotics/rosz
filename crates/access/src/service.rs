@@ -74,11 +74,11 @@ impl Default for ServiceOptions {
 
 /// 一个服务类型的运行时信息.
 #[derive(Clone)]
-struct SrvType {
-    /// `包/srv/类型`
-    name: String,
-    request: String,
-    response: String,
+pub(crate) struct SrvType {
+    /// `包/srv/类型`, action 的派生服务为 `包/action/类型_SendGoal` 等
+    pub name: String,
+    pub request: String,
+    pub response: String,
     type_info: TypeInfo,
 }
 
@@ -90,20 +90,84 @@ impl SrvType {
         if !(parts.next().is_some() && parts.next() == Some("srv") && parts.next().is_some() && parts.next().is_none()) {
             return Err(unknown());
         }
+        Self::load(registry, name).ok_or_else(unknown)
+    }
+
+    /// 按规范全名取, 不限于 `.srv` 里的服务; 缺定义为 None.
+    pub fn load(registry: &Registry, name: &str) -> Option<SrvType> {
         let (request, response) = (format!("{name}_Request"), format!("{name}_Response"));
         if registry.get(&request).is_none() || registry.get(&response).is_none() {
-            return Err(unknown());
+            return None;
         }
-        let type_info = transport::type_info(registry, name).ok_or_else(unknown)?;
-        Ok(SrvType { name: name.into(), request, response, type_info })
+        let type_info = transport::type_info(registry, name)?;
+        Some(SrvType { name: name.into(), request, response, type_info })
     }
 }
 
-/// 服务名补全: 相对名按根命名空间补首 `/` (同 rclpy 在根命名空间的节点).
-fn qualify(transport: &Transport, name: &str) -> Result<String, Error> {
+/// 收到的一个请求.
+pub(crate) struct Request {
+    query: Query,
+    key_expr: KeyExpr<'static>,
+}
+
+impl Request {
+    /// 请求 payload 与应答口; 缺 attachment 为 None: 没有请求序号就没法让对端认领应答, 只能不回.
+    pub fn open(self) -> Option<(Vec<u8>, Responder)> {
+        let attachment = Attachment::try_from(self.query.attachment()?).ok()?;
+        let payload = self.query.payload().map(|p| p.to_bytes().into_owned()).unwrap_or_default();
+        Some((payload, Responder { request: self, attachment }))
+    }
+}
+
+/// 一个请求的应答口, 可以留着以后再答. 不答就 drop 时对端的查询结束.
+pub(crate) struct Responder {
+    request: Request,
+    attachment: Attachment,
+}
+
+impl Responder {
+    /// 回应答, 带回请求的序号与 gid.
+    pub fn reply(self, response: Vec<u8>) -> Result<(), zenoh::Error> {
+        let Request { query, key_expr } = self.request;
+        let attachment = Attachment::new(self.attachment.sequence_number, self.attachment.source_gid);
+        query.reply(&key_expr, response).attachment(ZBytes::from(attachment)).wait()
+    }
+}
+
+/// 服务端点 (queryable 与 SS token). drop 即撤销.
+pub(crate) struct ServerEndpoint {
+    _server: ZServer<RawSrv, ()>,
+}
+
+impl ServerEndpoint {
+    /// `service` 须是补全过的服务名. `on_request` 在 zenoh 接收线程里调, 只能入队.
+    pub async fn declare(
+        transport: &Transport,
+        service: &str,
+        srv: &SrvType,
+        on_request: impl Fn(Request) + Send + Sync + 'static,
+    ) -> Result<ServerEndpoint, Error> {
+        let builder = transport.node().create_service_impl::<RawSrv>(service, Some(srv.type_info.clone()));
+        let mut entity = builder.entity().clone();
+        entity.topic = service.into();
+        let key_expr: KeyExpr<'static> =
+            (*transport.node().keyexpr_format().topic_key_expr(&entity).map_err(Error::Zenoh)?).clone();
+        let on_query = move |query| on_request(Request { query, key_expr: key_expr.clone() });
+        let server = transport::blocking(move || builder.build_with_callback(on_query)).await.map_err(Error::Zenoh)?;
+        Ok(ServerEndpoint { _server: server })
+    }
+}
+
+/// 按定义编码应答, 编不出时为空消息.
+pub(crate) fn encode_response(registry: &Registry, response_type: &str, response: &Value) -> Vec<u8> {
+    registry.encode(response_type, response).unwrap_or_else(|_| CDR_LE_HEADER.to_vec())
+}
+
+/// 服务或 action 名补全: 相对名按根命名空间补首 `/` (同 rclpy 在根命名空间的节点).
+pub(crate) fn qualify(transport: &Transport, name: &str) -> Result<String, Error> {
     let node = transport.node().node_entity();
     hiroz::topic_name::qualify_service_name(name, &node.namespace, &node.name)
-        .map_err(|e| Error::InvalidArgument(format!("服务名 {name} 不合法: {e}")))
+        .map_err(|e| Error::InvalidArgument(format!("名字 {name} 不合法: {e}")))
 }
 
 impl Session {
@@ -123,28 +187,21 @@ impl Session {
         let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
         let service = qualify(&transport, name)?;
-        let builder = transport.node().create_service_impl::<RawSrv>(&service, Some(srv.type_info.clone()));
-        let mut entity = builder.entity().clone();
-        entity.topic = service.clone();
-        let key_expr: KeyExpr<'static> =
-            (*transport.node().keyexpr_format().topic_key_expr(&entity).map_err(Error::Zenoh)?).clone();
-
-        let (tx, rx) = mpsc::channel::<Query>();
+        let (tx, rx) = mpsc::channel();
         let sender = Arc::new(Mutex::new(Some(tx)));
         let queue = sender.clone();
         // zenoh 接收线程里只入队
-        let on_query = move |query: Query| {
+        let on_request = move |request| {
             if let Some(tx) = queue.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                let _ = tx.send(query);
+                let _ = tx.send(request);
             }
         };
-        let server = transport::blocking(move || builder.build_with_callback(on_query)).await.map_err(Error::Zenoh)?;
+        let server = ServerEndpoint::declare(&transport, &service, &srv, on_request).await?;
 
         let worker = Arc::new(Worker {
             service: service.clone(),
             srv: srv.clone(),
             registry,
-            key_expr,
             handler: Box::new(handler),
             failure: options.failure,
             queue: Mutex::new(rx),
@@ -222,8 +279,8 @@ impl Session {
 
 /// 服务端. drop 即撤销 (撤 queryable 与 token), 工作线程处理完已收到的请求后退出; 要等它们处理完用 [`Service::close`].
 pub struct Service {
-    server: Option<ZServer<RawSrv, ()>>,
-    sender: Arc<Mutex<Option<Sender<Query>>>>,
+    server: Option<ServerEndpoint>,
+    sender: Arc<Mutex<Option<Sender<Request>>>>,
     worker: Arc<Worker>,
     threads: Vec<JoinHandle<()>>,
     service: String,
@@ -271,10 +328,9 @@ struct Worker {
     service: String,
     srv: SrvType,
     registry: Arc<Registry>,
-    key_expr: KeyExpr<'static>,
     handler: Box<Handler>,
     failure: FailureOptions,
-    queue: Mutex<Receiver<Query>>,
+    queue: Mutex<Receiver<Request>>,
     /// 已限时撤销而没处理完: 不再处理与应答
     abandoned: AtomicBool,
     /// 已退出的工作线程数
@@ -284,18 +340,18 @@ struct Worker {
 
 impl Worker {
     fn run(&self) {
-        while let Some(query) = self.next_query() {
+        while let Some(request) = self.next_request() {
             if self.is_abandoned() {
                 self.failure.report(&self.failed(FailureKind::Reply, "服务端已撤销, 请求没有处理"));
             } else {
-                self.serve(query);
+                self.serve(request);
             }
         }
         *self.exited.lock().unwrap_or_else(|e| e.into_inner()) += 1;
         self.on_exit.notify_all();
     }
 
-    fn next_query(&self) -> Option<Query> {
+    fn next_request(&self) -> Option<Request> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
     }
 
@@ -314,25 +370,19 @@ impl Worker {
         Failure { name: self.service.clone(), kind, error: error.into().into() }
     }
 
-    fn serve(&self, query: Query) {
-        let Some(attachment) = query.attachment().and_then(|a| Attachment::try_from(a).ok()) else {
-            // 没有请求序号就没法让对端认领应答: 只能不回
+    fn serve(&self, request: Request) {
+        let Some((payload, responder)) = request.open() else {
             let failure = self.failed(FailureKind::BadRequest, "请求缺 rmw_zenoh attachment, 不应答");
             return self.failure.report(&failure);
         };
-        let payload = query.payload().map(|p| p.to_bytes().into_owned()).unwrap_or_default();
         let response = self.respond(&payload).unwrap_or_else(|failure| {
             let response = self.failure.response(&failure, &self.registry, &self.srv.response);
-            self.registry.encode(&self.srv.response, &response).unwrap_or_else(|_| CDR_LE_HEADER.to_vec())
+            encode_response(&self.registry, &self.srv.response, &response)
         });
         if self.is_abandoned() {
             return self.failure.report(&self.failed(FailureKind::Reply, "服务端已撤销, 丢弃应答"));
         }
-        let reply = query
-            .reply(&self.key_expr, response)
-            .attachment(ZBytes::from(Attachment::new(attachment.sequence_number, attachment.source_gid)))
-            .wait();
-        if let Err(e) = reply {
+        if let Err(e) = responder.reply(response) {
             self.failure.report(&self.failed(FailureKind::Reply, e));
         }
     }

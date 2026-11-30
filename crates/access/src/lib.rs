@@ -1,9 +1,10 @@
 //! rosz 接入: 不装 ROS, 直连 Zenoh router 发现与订阅 rmw_zenoh 的 ROS 2 话题, 按内置 `.msg` 解码.
 //!
 //! 对外 API: [`connect`], [`Session::topics`], [`Session::latest`], [`Session::subscribe`], [`Session::create_publisher`],
-//! [`Session::collect`], [`Session::create_service`], [`Session::create_client`].
+//! [`Session::collect`], [`Session::create_service`], [`Session::create_client`], [`Session::create_action_server`].
 //! 取消息的预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误); 服务调用的失败为 [`CallError`].
 
+mod action;
 mod call;
 mod collect;
 mod failure;
@@ -16,6 +17,10 @@ mod transport;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use action::{
+    AcceptCallback, ActionHandler, ActionServer, ActionServerOptions, CancelHook, GoalId, GoalStatus, Outcome,
+    ServerGoalHandle,
+};
 pub use call::CallError;
 pub use collect::{
     CollectError, CollectOptions, CollectStats, Collector, Compression, DEFAULT_CHUNK_SIZE, LatencyStats, TopicStats,

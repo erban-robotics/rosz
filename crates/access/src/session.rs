@@ -63,7 +63,7 @@ impl Session {
         self.inner.registry.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// 追加目录下的 `.msg` 与 `.srv` (见 [`Registry::add_dir`]), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
+    /// 追加目录下的 `.msg`, `.srv` 与 `.action` (见 [`Registry::add_dir`]), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
     /// 任一目录失败则都不追加.
     pub fn add_msg_dirs(&self, dirs: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<(), LoadError> {
         let mut current = self.inner.registry.write().unwrap_or_else(|e| e.into_inner());

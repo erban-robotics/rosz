@@ -11,7 +11,7 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// 服务端的一次失败.
 #[derive(Debug)]
 pub struct Failure {
-    /// 带首 `/` 的服务名
+    /// 带首 `/` 的服务名或 action 名
     pub name: String,
     pub kind: FailureKind,
     pub error: Arc<dyn std::error::Error + Send + Sync>,
@@ -23,11 +23,15 @@ pub enum FailureKind {
     BadRequest,
     /// handler 返回错误 (error 即该错误) 或 panic
     Handler,
-    /// handler 返回值不合应答定义 (error 为 [`crate::EncodeError`])
+    /// handler 返回值不合应答 (action 为结果) 的定义 (error 为 [`crate::EncodeError`])
     BadResponse,
+    /// action 的 accept 出错, panic 或超时, 已按拒绝应答
+    Accept,
+    /// action 的 [`crate::ServerGoalHandle::on_cancel`] 登记的函数出错或 panic, 取消照常
+    OnCancel,
     /// [`FailureOptions::on_failure`] 自己出错或返回值不合应答定义, 已改回零值应答
     Hook,
-    /// 应答发不出去, 或服务端已撤销而丢弃
+    /// 应答 (含 action 的状态) 发不出去, 或服务端已撤销而丢弃
     Reply,
 }
 
@@ -37,10 +41,10 @@ pub type FailureHook = dyn Fn(&Failure, Value<'static>) -> Result<Value<'static>
 /// 失败上报.
 pub type FailureReporter = dyn Fn(&Failure) + Send + Sync;
 
-/// 服务端失败时怎么办. 两个回调都在工作线程里调, panic 不影响工作线程.
+/// 服务端失败时怎么办. 两个回调都不在 zenoh 线程里调, panic 不影响服务端.
 #[derive(Clone, Default)]
 pub struct FailureOptions {
-    /// 决定失败应答的内容 (请求解不了, handler 出错, 返回值不合定义时); None 为零值应答
+    /// 决定失败应答的内容 (请求解不了, handler 出错, 返回值不合定义时), action 为 handler 出错与返回值不合定义时的结果; None 为零值应答
     pub on_failure: Option<Arc<FailureHook>>,
     /// 每次失败都先调, 包括无法应答的; None 为 `tracing::warn!`
     pub report: Option<Arc<FailureReporter>>,
