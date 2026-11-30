@@ -2,7 +2,7 @@
 
 不装 ROS 即可读取 ROS 2 (rmw_zenoh) 话题: 直连 Zenoh router, 靠 liveliness token 发现话题, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
 
-支持订阅, 发布, 采集写 MCAP, 服务的 server 与 client, action 的 server. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
+支持订阅, 发布, 采集写 MCAP, 服务与 action 的 server 与 client. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
 
 ## 安装
 
@@ -112,7 +112,7 @@ with rz.subscribe(["/joint_states", "/tf"]) as sub:
 
 ### 类型对象
 
-收到的消息, 服务的请求与应答, action 的 goal 都是类型对象: 按 `.msg` / `.srv` / `.action` 在运行时生成的类的实例. 发布, `call`, feedback, callback 的返回值既收类型对象也收 dict.
+收到的消息, 服务的请求与应答, action 的 goal, feedback 与结果都是类型对象: 按 `.msg` / `.srv` / `.action` 在运行时生成的类的实例. 发布, `call`, feedback, callback 的返回值既收类型对象也收 dict.
 
 ```python
 PoseStamped = rosz.message_class("geometry_msgs/msg/PoseStamped")   # 服务用 "std_srvs/srv/SetBool_Request" 与 "..._Response", action 用 "..._Goal", "..._Result" 与 "..._Feedback"
@@ -190,9 +190,9 @@ except rosz.CallError:                       # CallTimeout 或 ServerLost: 已�
 - `call` 的请求不合定义抛 `rosz.EncodeError`, 什么也不发; 应答解不了抛 `rosz.DecodeError` (都是 ValueError 子类). `timeout_sec` 最长 600 s, 为 `None` 时取此值 (同 rmw_zenoh 自带默认配置的 `queries_default_timeout`). 等待中释放 GIL, 可 Ctrl-C. `service_is_ready()` 即时查.
 - 服务名为相对名时补成 `/名` (根命名空间). 服务端与客户端的 token 都挂在节点 `rosz` 下.
 
-### action
+### action server
 
-目前只有 server (client 还没有), rclpy `ActionClient` 与 `ros2 action list / info / send_goal` 都能用. `ros2 action info` 按节点名查端点, 而 rosz 各会话的节点都叫 `rosz`: 同时有几个会话时它报的个数不准, `list` 与 `send_goal` 不受影响. 类型从内置与 `msg_dirs` 追加目录的 `<包>/action/<类型>.action` 运行时解析, goal, result, feedback 都是类型对象 (见上), 给出时也可用给全字段的 dict.
+rclpy `ActionClient` 与 `ros2 action list / info / send_goal` 都能用. `ros2 action info` 按节点名查端点, 而 rosz 各会话的节点都叫 `rosz`: 同时有几个会话时它报的个数不准, `list` 与 `send_goal` 不受影响. 类型从内置与 `msg_dirs` 追加目录的 `<包>/action/<类型>.action` 运行时解析, goal, result, feedback 都是类型对象 (见上), 给出时也可用给全字段的 dict.
 
 ```python
 rz = rosz.connect(msg_dirs=["/opt/erban_interfaces"])
@@ -242,6 +242,63 @@ handler (与 `on_failure`) 在一个线程里跑, `accept` 与 `on_cancel` 登�
 
 `destroy(timeout_sec=5.0)` (出 `with` 时同此) 先拒绝新 goal, 置在途 goal 的 `cancel_requested` 并调 `on_cancel` 登记的函数 (状态转 CANCELING), 在时限内等它结束并把结果发给已在等的各方, 再撤销. 到时限就撤销返回: 不打断 handler, 其结果丢弃 (记日志), rosz 的调用方据 token 消失得知 server 下线, rclpy 的会一直等. 在自己的 handler, `accept`, `on_failure` 或 `on_cancel` 登记的函数里调时不等, 撤销在后台照样进行.
 
+### action client
+
+对端可以是 rclpy 的 `ActionServer` 或 rosz 的 server. 类型, goal 的给法同上.
+
+```python
+client = rz.create_action_client(ACTION, "/manip/action/exec_preset")
+client.wait_for_server(timeout_sec=5.0)      # 同 wait_for_service
+
+# 阻塞到结束. 这次调用拥有这个 goal: 超时或 Ctrl-C 都先取消
+status, result = client.call({"preset_name": "home"}, timeout_sec=60, feedback=lambda f: print(f.step_name))
+if status != rosz.GoalStatus.SUCCEEDED:      # CANCELED, ABORTED, UNKNOWN 也是正常返回
+    ...
+
+# 拿句柄. 等到 server 接受就返回, 之后 goal 与句柄在不在无关
+handle = client.send_goal({"preset_name": "pour"}, feedback=on_step, done=lambda h: print(h.status))
+handle.status                                # 已知的最新状态
+handle.cancel()                              # 请求取消
+status, result = handle.result(timeout_sec=10)   # 等到结束, 超时不取消, 可以再调
+```
+
+取消是请求. server 接受了 (`cancel()` 返回 True, 状态转 CANCELING) 之后还要自己停下, 停之前 goal 仍在执行, 也可能照常完成. 确认停下只有一个办法: `result()` 返回终态.
+
+失败都是 `rosz.CallError` 的子类:
+
+| 异常 | 什么时候 | goal |
+|---|---|---|
+| `ServiceUnavailable` | 调用时没有 server | 没有发出. 来自 `cancel()` 时是取消没有发出, goal 可能仍在执行 |
+| `GoalRejected` | server 拒绝 (忙, 或不同意; 协议里没有原因) | 没有执行 |
+| `CallTimeout` | 时限内没有等到要等的 | 见下, 按抛它的方法不同 |
+| `ServerLost` | 发出后 server 下线 (判断方法同服务) | 未知. 可能仍在执行 (如只是网络断开), 没有取消, 也不会再去取消 |
+
+goal 不合定义抛 `rosz.EncodeError`, 什么也不发. 应答解不了抛 `rosz.DecodeError`: 来自 `call` 或 `send_goal` 时处理同超时, 来自 `cancel()` 时取消有没有生效未知.
+
+超时与打断:
+
+- `call` 的 `timeout_sec` 从发出算到结束, `send_goal` 的 (默认 10 s) 只算到应答接受与否. 这个应答无论如何最多等 600 s, 所以 `call` 的 `timeout_sec` 为 `None` 时也只是不限结果. 超时后先取消, 最多再等 5 s 取消的结论, 再抛 `CallTimeout`, 结论写在异常文字里: server 已接受 (可能还没停下), 已结束或已在取消, 被拒绝而没有执行, server 拒绝取消, 或还没得到确认等. 抛出时 goal 都可能还没停下, 要等它停下就用 `send_goal` 自己取消再等结果. 抛出后不再调 `feedback` 与 `done`, 正在跑的除外.
+- 还没应答接受与否时也一样处理. 先取消一次, 这时 server 可能还不认识这个 goal, 之后一收到接受应答就再取消. 5 s 内没有结论就在后台继续, 直到 server 接受或拒绝取消, goal 结束, server 下线, 或 600 s 没有应答. 没能取消时由 logger `rosz` 记 warning. server 拒绝取消就不再试.
+- Ctrl-C 打断 `call` 与 `send_goal` 时同样先取消, 最多等 5 s 才抛 `KeyboardInterrupt`. 再按一次就不等了. Ctrl-C 只打断主线程的等待. `send_goal` 返回之后, 以及在 `result()` 里时, Ctrl-C 都不取消 goal. 要保证按 Ctrl-C 就取消, 用 `call`, 或自己捕获后 `cancel()`.
+- 后台取消只在本进程还在时进行. 进程退出不会取消在途的 goal. 只有守护线程里的 `call` 或 `send_goal` 被退出打断时会试着取消, 但不等, 不保证发得出去; `send_goal` 已经返回的不取消. 上面 5 s 内没有得到确认就退出, 或被强杀时, server 随后仍可能接受并一直执行这个 goal. 进程没了就必须停下的, 要由 server 一侧保证, 例如盯着发起方的会话.
+
+句柄:
+
+- `cancel(timeout_sec=5.0)` 只有 server 接受了这次取消才返回 True, 即返回码 0 且列表里有这个 goal. 返回 False 时 goal 可能仍在执行: 返回码 1, 或 0 加空列表 (rclpy 拒绝取消时就是这样), 是 server 拒绝; 3 是已结束, 或之前的取消已接受而还没停下, 应答分不出是哪种; 2 是 server 没有这个 goal 了. 所以第二次取消通常是 False. 时限内没有应答抛 `CallTimeout`, 已发出的取消随后仍可能生效. 已知 goal 结束时不发, 直接返回 False.
+- `status` 不发请求, 只前进不后退. 接受后为 ACCEPTED, 之后由 status 话题, 取消应答与结果推进, 比 server 上的晚. 没等到终态 server 就下线, 则为 UNKNOWN. 先从 status 话题得知了终态的, 下线后仍是那个终态, 但拿不到结果, `result()` 抛 `ServerLost`.
+- `result(timeout_sec=None)` 超时抛 `CallTimeout`, goal 不受影响. 可以反复调, 也可以几个线程同时等. 等待没有上限 (与会话的查询超时无关). 终态为 UNKNOWN 且结果为零值, 是说 server 在线但没有这个 goal 了 (结果保留时间太短, 已过期), 怎么结束的未知. `call` 也可能这样返回.
+- `goal_id`: 由 client 生成的 UUID.
+- 句柄没人持有时 goal 照常执行, 回调照常调. `client.destroy()` (出 `with` 时同此) 也一样, 只是不能再发新的.
+
+server 的身份: goal 归接受它的那个会话上的 server, 只认这个 server 的 token 与应答. 它下线后同名另起的与这个 goal 无关: 仍是 `ServerLost`, `cancel()` 抛 `ServiceUnavailable`. 不要让几个同名 server 同时在线. 协议会把 goal 发给每一个, 只有最先应答的算数, 别的可能也在执行. 下线只看 token, 与 feedback 来不来无关. 下线时若结果已经发出, 仍会收到结果. 与 router 的连接短暂断开又恢复时, 若 goal 还没判为下线就重新去取结果.
+
+回调: `feedback(feedback)` 与 `done(goal_handle)` 在 client 自有的一个线程里逐个调, 各 goal 共用. 抛异常只记日志.
+
+- 早于接受应答到的 feedback 也会回调, 所以可能在 `send_goal` 返回之前就调. 按 goal id 区分, 几个 client 或几个 goal 同时用也不会串.
+- 结果不等回调: `call` 与 `result()` 返回时, 已收到的 feedback 可能还没回调完. `done` 一定在这些 feedback 之后, 且只调一次 (server 下线也调), 里面 `goal_handle.result()` 立即返回或抛出. feedback 与结果分开传, 结果之后才到的丢弃.
+- 回调比 feedback 慢时, 每个 goal 最多积压 256 条, 再来就丢最旧的.
+- 回调里可以调本 client 与句柄的任何方法, 不会死锁, 如在 `feedback` 里 `handle.cancel()`. 但回调没返回时后面的回调都在等, 在里面调 `call` 或 `result()` 就要等它们返回后才继续回调.
+
 ### TF
 
 ```python
@@ -283,9 +340,9 @@ rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv / .action 目�
 
 共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
 
-进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务的调用方得到 `ServerLost`; 要等就先 `destroy()`. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
+进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务与 action 的调用方得到 `ServerLost`; 要等就先 `destroy()`. 自己发出的 goal 不会因此取消, 见 action client. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
 
-按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务调用失败抛 `rosz.CallError`, 查不到变换抛 `rosz.TransformError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
+按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务与 action 调用失败抛 `rosz.CallError`, 查不到变换抛 `rosz.TransformError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
 
 ## Rust
 
@@ -298,7 +355,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; 回调在自有线程里跑; tokio 运行时要一直开着. 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
 
 TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
 
@@ -313,7 +370,7 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 | 目录 | 内容 |
 |---|---|
 | `crates/decode` | `rosz-decode`: `.msg` 注册表, XCDR1 解码与编码, RIHS01, MCAP schema 文本, 媒体解码 (JPEG 在 `jpeg` 开关后) |
-| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP), 服务, action server 与 TF |
+| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP), 服务, action 与 TF |
 | `apps/cli` | `rosz` 命令行 |
 | `apps/view` | `rosz-view`: 查看器后端 (`rosz view`); `web/` 为前端 (Vite + React + rosz-ui 源码), 构建产物编进二进制 |
 | `bindings/python` | PyO3 wheel |

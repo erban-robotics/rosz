@@ -39,13 +39,17 @@ pyo3::create_exception!(
     CallError,
     "已发出, 服务端在应答前下线, 或放弃了请求 (不应答即结束): 结果未知"
 );
+pyo3::create_exception!(rosz, GoalRejected, CallError, "action server 不接受 goal (忙, 或 accept 不同意): 没有执行");
 
 /// 抛给 Python 的调用失败.
 pub(crate) fn call_error(error: &rosz_access::CallError) -> PyErr {
     let message = error.to_string();
     match error {
         rosz_access::CallError::ServiceUnavailable(_) => ServiceUnavailable::new_err(message),
-        rosz_access::CallError::Timeout { .. } => CallTimeout::new_err(message),
+        rosz_access::CallError::Timeout { .. } | rosz_access::CallError::GoalTimeout { .. } => {
+            CallTimeout::new_err(message)
+        }
+        rosz_access::CallError::GoalRejected(_) => GoalRejected::new_err(message),
         rosz_access::CallError::ServerLost(_) => ServerLost::new_err(message),
     }
 }
@@ -302,5 +306,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ServiceUnavailable", m.py().get_type::<ServiceUnavailable>())?;
     m.add("CallTimeout", m.py().get_type::<CallTimeout>())?;
     m.add("ServerLost", m.py().get_type::<ServerLost>())?;
+    m.add("GoalRejected", m.py().get_type::<GoalRejected>())?;
     Ok(())
 }
