@@ -87,9 +87,9 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
 `subscribe`, `collect`, 缓存与 TF 按 transient_local 订阅时:
 
 - 先给各发布端的历史, 再接实时消息. 同一发布端的按序, 不重复; 不同发布端之间不排序
-- 每个发布端至多取订阅的深度: `subscribe` 为代表发布端的 history depth, `collect` 与 `/tf_static` 为 1000, 缓存为缓存深度. 补取时 (见下) 若发布端留的历史比这多, 可能再多给至多 `深度 - 1` 条
+- 每个发布端至多取订阅的深度: `subscribe` 为代表发布端的 history depth, `collect` 与 `/tf_static` 为 1000, 缓存为缓存深度. 补取时 (见下) 若发布端留的历史比这多, 可能再多给至多 `深度 - 1` 条 (从代码推断, 没有实测)
 - 发布端正在发时订阅也不缺: zenoh-ext 这时会漏掉较早的, 所以收到某个发布端的第一条时, 如果它前面还发过, rosz 就再向它取一次更早的, 取到后一起按序交付. 其间扣住这个发布端的消息 (别的发布端不受影响), 通常是一次往返, 最多 5 s. volatile 话题, 深度为 1 的订阅 (如 action client 的 status) 与只取一条的 `latest` 都不扣也不补. 补取的历史没有自己的接收时刻, 取后面第一条的
-- 补不回来的: 补取的查询到达时已被挤出发布端历史的 (历史越浅, 发得越快越容易); 这时发布端已下线, 或 5 s 内没取全 (告警一次, 已取到的照常交付); 没有 zenoh 序号的不补取 (如 rmw_zenoh 的 best_effort 发布端, 不是 zenoh-ext 的发布端); 建订阅的几毫秒里到达的超过订阅深度时, 最旧的会丢, 某个发布端的全丢了又不再发就补不回来 (从代码看有此可能, 没有实测到)
+- 补不回来的 (除 best_effort 外都是从代码推断, 没有专门实测): 补取的查询到达时已被挤出发布端历史的 (历史越浅, 发得越快越容易); 这时发布端已下线, 或 5 s 内没取全 (告警一次, 已取到的照常交付); 没有 zenoh 序号的不补取 (如 rmw_zenoh 的 best_effort 发布端, 不是 zenoh-ext 的发布端); 建订阅的几毫秒里到达的超过订阅深度时, 最旧的会丢, 某个发布端的全丢了又不再发就补不回来
 - `subscribe` 没取走的满 256 条后丢新到的, 补取的历史不算在内
 
 ## 采集 (MCAP)
@@ -111,7 +111,7 @@ let collector = session.collect("ep.mcap", &["/joint_states"], rosz_access::Coll
 let stats = collector.stop().await?;
 ```
 
-- 发现驱动订阅: 清单里开录时还没有发布端的话题 (含发布进程中途重启) 一上线即订上; transient_local 话题先取发布端缓存的历史 (至多 1000 条); 已按 volatile 订上的话题后来出现 transient_local 发布端时改用 transient_local 重订补取其历史, 按 (发布端 gid, 序号) 去重. 重订前已录了某个发布端后面的消息时, 它更早的历史写在后面. 收不到的话题不报错, 只是不在统计里
+- 发现驱动订阅: 清单里开录时还没有发布端的话题 (含发布进程中途重启) 一上线即订上; transient_local 话题先取发布端缓存的历史 (至多 1000 条); 已按 volatile 订上的话题后来出现 transient_local 发布端时改用 transient_local 重订补取其历史, 按 (发布端 gid, 序号) 去重. 重订前已录了某个发布端后面的消息时, 它更早的历史写在后面 (从代码推断, 没有实测到). 收不到的话题不报错, 只是不在统计里
 - 已到达的不丢: zenoh 回调只入无界队列, 独立写盘线程写 MCAP; `stop` 先撤掉订阅, 等正在补取的历史 (最多 5 s, 没在补取就不等), 写完队列再封口. 历史补不回来的情况见 [transient_local 的历史](#transient_local-的历史); 订阅时取的历史到 `stop` 还没到的不会录
 - 每话题一个 channel, 消息编码 `cdr`; `log_time` = 本机接收时刻 (补取的历史取同一发布端后面第一条的, 不会排到它后面), `publish_time` = attachment 源时间戳, `sequence` = 发布端序号低 32 位 (无 attachment 时为接收时刻与 0). schema 为 `ros2msg` 文本, 由 rosz 注册表生成, 与 rosbags `generate_msgdef` (erban-caring 原录制器) 逐字一致; 注册表没有的类型 schema 留空照写
 - chunk 压缩 `none` (默认) / `zstd` / `lz4`, chunk 大小默认 768 KiB
