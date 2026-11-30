@@ -13,6 +13,6 @@ pub mod srv;
 mod value;
 
 pub use cdr::DecodeError;
-pub use encode::EncodeError;
+pub use encode::{EncodeError, unknown_field};
 pub use registry::{Decodability, LoadError, Registry};
 pub use value::Value;

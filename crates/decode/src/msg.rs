@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
+use crate::value::Value;
+
 #[derive(Debug, Error)]
 #[error("{type_name} 第 {line} 行: {reason}")]
 pub struct ParseError {
@@ -84,6 +86,17 @@ pub enum Array {
     Unbounded,
 }
 
+impl Array {
+    /// 元素个数是否合定长与有界; 不合给出原因. 编码与绑定里的赋值校验共用.
+    pub fn check_len(self, len: usize) -> Result<(), String> {
+        match self {
+            Self::Fixed(n) if len != n => Err(format!("定长数组应有 {n} 个元素, 实有 {len}")),
+            Self::Bounded(bound) if len > bound => Err(format!("至多 {bound} 个元素, 实有 {len}")),
+            _ => Ok(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldType {
     pub base: BaseType,
@@ -103,6 +116,48 @@ pub struct Constant {
     pub value: String,
 }
 
+impl Constant {
+    /// 由原文得出的值, 整数为 `I64` / `U64`, 浮点为 `F64`, 按类型收窄用 [`crate::Registry::coerce`].
+    /// 写法依 rosidl_adapter, 只有一处不同: 引号内的 `#` 不当注释 (rosidl 会从那里截断).
+    pub fn parse(&self) -> Result<Value<'static>, String> {
+        let error = || format!("常量 {} 的值不合法: {}", self.name, self.value);
+        let without_comment = self.value.split('#').next().unwrap_or_default().trim();
+        match self.ty.base {
+            BaseType::String { .. } | BaseType::WString { .. } => {
+                let quote = self.value.chars().next().filter(|c| matches!(c, '"' | '\''));
+                let Some(quote) = quote else { return Ok(Value::String(without_comment.into())) };
+                let inner = &self.value[1..];
+                let escaped = format!("\\{quote}");
+                let end = inner.match_indices(quote).map(|(i, _)| i).find(|&i| !inner[..i].ends_with('\\'));
+                Ok(Value::String(inner[..end.ok_or_else(error)?].replace(&escaped, &quote.to_string())))
+            }
+            BaseType::Primitive(Primitive::Bool) => match without_comment.to_ascii_lowercase().as_str() {
+                "true" | "1" => Ok(Value::Bool(true)),
+                "false" | "0" => Ok(Value::Bool(false)),
+                _ => Err(error()),
+            },
+            BaseType::Primitive(Primitive::F32 | Primitive::F64) => {
+                without_comment.parse().map(Value::F64).map_err(|_| error())
+            }
+            BaseType::Primitive(_) => parse_integer(without_comment).ok_or_else(error),
+            BaseType::Message(_) => Err(error()),
+        }
+    }
+}
+
+/// 同 Python `int(text)` 与 `int(text, 0)`: 十进制, 或带 `0x` / `0o` / `0b` 前缀.
+fn parse_integer(text: &str) -> Option<Value<'static>> {
+    let text = text.replace('_', "").to_ascii_lowercase();
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", text.strip_prefix('+').unwrap_or(&text)),
+    };
+    let prefixed = |prefix, radix| digits.strip_prefix(prefix).map(|digits| (digits, radix));
+    let (digits, radix) = prefixed("0x", 16).or(prefixed("0o", 8)).or(prefixed("0b", 2)).unwrap_or((digits, 10));
+    let number = i128::from_str_radix(&format!("{sign}{digits}"), radix).ok()?;
+    i64::try_from(number).map(Value::I64).or_else(|_| u64::try_from(number).map(Value::U64)).ok()
+}
+
 #[derive(Clone, Debug)]
 pub struct MessageDef {
     /// `包/msg/类型`
@@ -113,6 +168,13 @@ pub struct MessageDef {
     pub text: String,
     /// 原文无字段: `fields` 只有补的占位字段, 线上占 1 字节, 值树里不出现 (同 rclpy)
     pub is_empty: bool,
+}
+
+impl MessageDef {
+    /// 值树里的字段 (空消息没有).
+    pub fn value_fields(&self) -> &[Field] {
+        if self.is_empty { &[] } else { &self.fields }
+    }
 }
 
 const EMPTY_MESSAGE_FIELD: &str = "structure_needs_at_least_one_member";

@@ -50,6 +50,15 @@ pub(crate) fn decode<'a>(lookup: &impl Lookup, def: &MessageDef, payload: &'a [u
     reader.message(lookup, def)
 }
 
+/// 解一个字段 (含 4 字节封装头, 小端), 用于刚编码的字节.
+pub(crate) fn decode_field<'a>(
+    lookup: &impl Lookup,
+    ty: &FieldType,
+    encoded: &'a [u8],
+) -> Result<Value<'a>, DecodeError> {
+    Reader { buf: encoded, pos: HEADER_LEN, little: true, path: Vec::new() }.field(lookup, ty)
+}
+
 struct Reader<'a> {
     buf: &'a [u8],
     pos: usize,

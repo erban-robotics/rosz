@@ -100,7 +100,7 @@ for t in rz.topics():
 msg = rz.latest("/head/color/compressed", timeout=2.0)   # 超时为 None
 rgb = msg.image()                                    # (高, 宽, 3) uint8
 depth = rz.latest("/head/depth/zstd").depth()        # (高, 宽) uint16 毫米, 原分辨率
-msg.value                                            # dict, 数值数组为 numpy; 解不了为 None, 原因见 msg.error
+msg.value                                            # 类型对象 (见下), 如 msg.value.header.stamp.sec; 解不了为 None, 原因见 msg.error
 
 frame = rz.aligned(depth="/head/depth/zstd", color="/head/color/compressed").latest()
 frame.depth_at(640, 360)                             # 彩色像素 (列, 行) 处深度 (毫米); 未对齐时为 None, 原因见 frame.error
@@ -110,11 +110,36 @@ with rz.subscribe(["/joint_states", "/tf"]) as sub:
         print(msg.topic, msg.receive_time_ns, msg.sample_time_ns)
 ```
 
+### 类型对象
+
+收到的消息, 服务的请求与应答都是类型对象: 按 `.msg` / `.srv` 在运行时生成的类的实例. 发布, `call`, callback 的返回值既收类型对象也收 dict.
+
+```python
+PoseStamped = rosz.message_class("geometry_msgs/msg/PoseStamped")   # 服务用 "std_srvs/srv/SetBool_Request" 与 "..._Response"
+pose = PoseStamped(header={"stamp": {"sec": 1, "nanosec": 0}, "frame_id": "base"})   # 没给的字段为零值
+pose.pose.position.x = 0.5                   # 赋值即校验; 字段写错抛 AttributeError 并列出合法字段
+pose.type_name                               # "geometry_msgs/msg/PoseStamped", 类上也有
+pose.to_dict()                               # 嵌套 dict, 数组为 list, 可直接 json.dumps (NaN 与无穷除外); PoseStamped(**pose.to_dict()) == pose
+isinstance(pose, PoseStamped); copy.deepcopy(pose); rosz.message_class("sensor_msgs/msg/Image")(data=frame.ravel())
+rosz.message_class("diagnostic_msgs/msg/DiagnosticStatus").ERROR     # 常量在类上
+```
+
+- 读: 只有属性访问, 没有 `msg["x"]`. 整数 (含 `byte`, `char`) 为 `int`, 浮点为 `float`, 数值数组为一维 numpy (`byte[]`, `char[]`, `uint8[]` 都是 uint8), 字符串与消息的数组为 list. `.msg` 里写的默认值不取, 一律零值. 没有 `.pyi`, 字段见 `help(类)`.
+- 校验: 构造与赋值时按与发布相同的规则查, 不合抛 `rosz.EncodeError` (未知字段, 类型, 整数越界, 定长数组长度, 有界序列与字符串等; `path` 为字段路径如 `header.stamp.sec`, 未知字段的报错列出合法字段). `msg.字段` 的字段名写错 (读或赋值) 抛 `AttributeError`. `float32` 字段的值收窄到 float32, 与对方收到的一样. 嵌套字段可给类型对象或 dict, dict 须给全该消息的字段; 类型对象的类型名须与字段相同. 直接改数组或 list 的内容不查, 发布时再查. 收到的消息不再校验.
+- 引用还是拷贝: 赋值 (含构造) 时, 本类的对象 (含消息数组的元素) 与 dtype 正好的一维 numpy 数组直接引用, 不拷贝, 之后改原对象也会改到消息; 数组原来只读就仍只读. 其他输入 (list, bytes, 别的 dtype, 多维数组按 C 序展平) 转成新的可写数组, list 总是新建. 收到的消息里的数组可写, 归该消息独占, 不与 rosz 内部共用内存. 发布时编码成一份, 之后改消息不影响已发出的.
+- 字段名是 Python 关键字或 `to_dict`, `type_name` 时, 属性名加后缀 `_` (如 `from_`, `type_name_`; rosidl 不许字段名以 `_` 结尾, 不会再撞). 构造时用属性名或原字段名都行, `to_dict()`, 传入的 dict 与 `EncodeError.path` 一律用原字段名.
+- 同名同类: `message_class` 在本进程已加载的定义里找 (内置的, 与各会话 `msg_dirs` / `add_msg_dirs` 追加的, 同名以后加的为准), 定义不变时总是返回同一个类, 与各会话收到的消息的类相同. 定义指字段, 常量与嵌套类型, 注释与默认值不算. 同名类型被追加的目录换成不同的定义后是另一个类: 之前建的端点与订阅仍给旧类的对象. 新旧类的对象互相赋值, 或发给按另一份定义建的端点时, 按接收方的定义重新校验, 相容才收.
+- 可比较 (`==`: 同一个类且逐字段相等, 数组逐元素), 不可哈希, 不支持 pickle. 派生子类的实例不能发布, 也不能赋给消息字段.
+
+### 发布
+
 发布 (仿 rclpy 命名, 类型从内置与 `connect(msg_dirs=[...])` 追加的 `.msg` 目录运行时解析, 目录按 `<包>/msg/<类型>.msg` 递归查找, 如 erban_interfaces):
 
 ```python
 rz = rosz.connect(msg_dirs=["/opt/erban_interfaces"])
 pub = rz.create_publisher("sensor_msgs/msg/JointState", "/joint_states")      # qos_profile 默认 10: reliable, volatile, keep_last(10)
+JointState = rosz.message_class("sensor_msgs/msg/JointState")
+pub.publish(JointState(name=["j1"], position=[0.1]))                          # 或 dict, 须给全字段:
 pub.publish({"header": {"stamp": {"sec": 0, "nanosec": 0}, "frame_id": "base"},
              "name": ["j1"], "position": np.array([0.1]), "velocity": [], "effort": []})
 static = rz.create_publisher("tf2_msgs/msg/TFMessage", "/tf_static",
@@ -122,18 +147,18 @@ static = rz.create_publisher("tf2_msgs/msg/TFMessage", "/tf_static",
 pub.get_subscription_count(); pub.destroy()                                 # 或 with rz.create_publisher(...) as pub:
 ```
 
-消息为 dict, 须给全全部字段 (不取默认值); 嵌套消息为 dict, 数组可为 list/tuple, numpy 数组 (多维按 C 序展平) 或 bytes. 整数按字段类型查范围, 浮点字段也收整数. 字段缺失, 多出, 类型不符, 越界, 定长数组长度不符, 有界序列/字符串超界都抛 `rosz.EncodeError` (ValueError 子类, `path` 为字段路径如 `header.stamp.sec`), 什么也不发; 类型未知抛 `LookupError`. `QoSProfile` 的 reliability 取 `reliable`/`best_effort`, durability 取 `volatile`/`transient_local`. 发布端声明 liveliness token, 每条带 attachment (序号, 源时间戳), 与 rclpy 发布端一致.
+消息为类型对象或 dict. 类型对象须是该话题的类型; dict 须给全全部字段 (不取默认值), 嵌套消息为 dict 或类型对象, 数组可为 list/tuple, numpy 数组 (多维按 C 序展平) 或 bytes. 整数按字段类型查范围, 浮点字段也收整数. 字段缺失, 多出, 类型不符, 越界, 定长数组长度不符, 有界序列/字符串超界都抛 `rosz.EncodeError` (ValueError 子类, `path` 为字段路径如 `header.stamp.sec`), 什么也不发; 类型未知抛 `LookupError`. `QoSProfile` 的 reliability 取 `reliable`/`best_effort`, durability 取 `volatile`/`transient_local`. 发布端声明 liveliness token, 每条带 attachment (序号, 源时间戳), 与 rclpy 发布端一致.
 
 ### 服务
 
-仿 rclpy 命名, 无 executor/spin. 类型从内置与 `msg_dirs` 追加目录的 `<包>/srv/<类型>.srv` 运行时解析 (服务 type hash 由 `.srv` 算出, 同 rosidl). 请求与应答都是 dict, 校验同发布.
+仿 rclpy 命名, 无 executor/spin. 类型从内置与 `msg_dirs` 追加目录的 `<包>/srv/<类型>.srv` 运行时解析 (服务 type hash 由 `.srv` 算出, 同 rosidl). 请求与应答都是类型对象 (见上), 给出时也可用 dict, 校验同发布.
 
 ```python
 rz = rosz.connect(msg_dirs=["/opt/erban_interfaces"])
 
-def get_preset(request, response):           # response 为零值应答 dict (数值 0, 字符串空, 嵌套逐字段零值), 改了返回即可
-    response["preset_yaml"] = load(request["name"])
-    return response                          # 也可返回新 dict; 须给全字段
+def get_preset(request, response):           # response 为零值应答 (数值 0, 字符串空, 嵌套逐字段零值), 改了返回即可
+    response.preset_yaml = load(request.name)
+    return response                          # 也可返回新建的应答对象, 或给全字段的 dict
 
 srv = rz.create_service("erban_interfaces/srv/GetPreset", "/manip/presets/get", get_preset)   # workers=1
 srv.destroy()                                # 或 with rz.create_service(...) as srv: ; 最多等 timeout_sec=5.0 让已收到的请求处理完
@@ -141,7 +166,7 @@ srv.destroy()                                # 或 with rz.create_service(...) a
 cli = rz.create_client("std_srvs/srv/SetBool", "/robot/enable")
 cli.wait_for_service(timeout_sec=5.0)        # 只看服务端 liveliness token; None 为一直等 (同 rclpy); 超时为 False
 try:
-    response = cli.call({"data": True}, timeout_sec=2.0)    # 应答 dict
+    response = cli.call({"data": True}, timeout_sec=2.0)    # 应答的类型对象, 如 response.success
 except rosz.ServiceUnavailable:
     ...                                      # 没有发出, 什么都没发生: 可以放心重试
 except rosz.CallError:                       # CallTimeout 或 ServerLost: 已发出, 结果未知, 有副作用的请求不要直接重发
@@ -150,7 +175,7 @@ except rosz.CallError:                       # CallTimeout 或 ServerLost: 已�
 
 - callback 只在服务自有的线程里跑 (默认 1 个, `workers=N` 时最多 N 个并发), 永不在 zenoh 接收线程; 进程不必 spin, 主线程照常干别的. 请求在线程都忙时排队, 不丢. 跨服务的互斥由应用自己管.
 - 每个请求必回应答 (带回请求序号), 不用 `reply_err`: rmw_zenoh 把它当作没有应答, rclpy client 会一直等. 所以 callback 出错时 rosz 不学 rclpy (rclpy 回调抛异常时 executor 退出, 对端永远等不到应答), 而是记日志 (`logging.getLogger("rosz")`, error, 含 traceback) 并回失败应答:
-  - 默认为零值应答 (如 Trigger 为 `success=False, message=""`). 应答里怎么表示失败是各项目自己的约定, 用 `create_service(..., on_failure=fn)` 填: `fn(error, response) -> response`, 与 callback 在同样的线程里跑, `response` 为零值应答 dict. `error` 为 callback 抛出的异常 (带 traceback), 返回值不合定义时为 `rosz.EncodeError`, 请求解不了时为 `rosz.DecodeError`. `on_failure` 自己出错或返回值不合定义时另记一条日志, 回零值应答.
+  - 默认为零值应答 (如 Trigger 为 `success=False, message=""`). 应答里怎么表示失败是各项目自己的约定, 用 `create_service(..., on_failure=fn)` 填: `fn(error, response) -> response`, 与 callback 在同样的线程里跑, `response` 为零值应答的类型对象, 返回值同 callback. `error` 为 callback 抛出的异常 (带 traceback), 返回值不合定义时为 `rosz.EncodeError`, 请求解不了时为 `rosz.DecodeError`. `on_failure` 自己出错或返回值不合定义时另记一条日志, 回零值应答.
   - 业务失败 (请求合法但执行没成功) 由 callback 自己填应答返回, 不要抛异常.
 - `destroy(timeout_sec=5.0)` (出 `with` 时同此) 先停收新请求, 在时限内等已收到的请求处理完, 再撤销. 到时限就撤销返回: 没开始的请求不再处理, 正在跑的 callback 不会被打断, 但其应答丢弃, rosz 的调用方得到 `ServerLost`. 在自己的 callback 里调时不等.
 - `call` 先按服务端 liveliness token 判断服务端在不在, 没有就不发. 失败都是 `rosz.CallError` 的子类:
@@ -191,9 +216,9 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). 追加类型目录用 `session.add_msg_dirs(目录)`, 关闭连接用 `session.close().await`.
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
 
-`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg` 与 `.srv`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `rihs01(类型)` 由定义算 type hash.
+`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg` 与 `.srv`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
 
 ## 浏览器 (WASM)
 

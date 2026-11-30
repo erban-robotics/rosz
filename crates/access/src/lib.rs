@@ -23,7 +23,7 @@ pub use collect::{
 pub use failure::{BoxError, Failure, FailureHook, FailureKind, FailureOptions, FailureReporter};
 pub use publish::{Publisher, QosProfile};
 pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
-pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value};
+pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value, msg, unknown_field};
 pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
 pub use session::{Session, Subscription, connect, resolve_router};
 pub use shm::set_warning_hook;
@@ -122,6 +122,11 @@ impl Message {
             decodability: topic.decodability.clone(),
             registry,
         }
+    }
+
+    /// 解码所用的定义.
+    pub fn registry(&self) -> &Arc<Registry> {
+        &self.registry
     }
 
     /// 解码值树.

@@ -75,6 +75,13 @@ impl Session {
         Ok(())
     }
 
+    /// 同一连接, 注册表固定为当前这份: 之后在原会话上追加目录对它没有影响.
+    /// 要与自己建的端点用同一份定义时, 从快照取 [`Session::registry`] 并在快照上建端点.
+    pub fn snapshot(&self) -> Session {
+        let inner = Inner { transport: self.inner.transport.clone(), registry: RwLock::new(self.registry()) };
+        Session { inner: Arc::new(inner) }
+    }
+
     /// 关闭连接, 其上的端点与订阅 (含克隆的会话上的) 全部失效. 不调也会在最后一个使用方 drop 时关.
     pub async fn close(&self) -> Result<(), Error> {
         self.inner.transport.close().await.map_err(Error::Zenoh)

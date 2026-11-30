@@ -1,6 +1,6 @@
 //! 服务 (仿 rclpy 命名, 无 executor/spin): `Session.create_service` 与 `Session.create_client`.
 //!
-//! - callback 在服务自有的回调线程里跑, 参数为请求 dict 与零值应答 dict (值形状同 `Message.value`), 返回应答 dict.
+//! - callback 在服务自有的回调线程里跑, 参数为请求与零值应答的类型对象, 返回应答 (类型对象或 dict).
 //!   callback 抛异常, 返回值不合定义或请求解不了时, 先经 `logging.getLogger("rosz")` 记 error (带 traceback),
 //!   再由 `on_failure(error, response)` 决定应答, 没给时回零值应答.
 //! - client 的 `call` / `wait_for_service` 阻塞时释放 GIL, 每 0.1 s 回 Python 查 Ctrl-C. `call` 失败抛 `rosz.CallError` 的子类.
@@ -18,8 +18,9 @@ use rosz_access::{
 
 use crate::callback::{CallbackThreads, log_error_function};
 use crate::exit::{block_on_interruptible, detach};
+use crate::message::MessageType;
 use crate::value::{self, to_value};
-use crate::{RUNTIME, Session, to_py_err, to_python};
+use crate::{RUNTIME, Session, to_py_err};
 
 /// `destroy` 默认最多等这么久, 秒: 短于 `docker stop` 的 10 s 宽限, 长 callback 拖不到被强杀
 const DESTROY_TIMEOUT_SEC: f64 = 5.0;
@@ -64,7 +65,11 @@ fn failure_exception(py: Python<'_>, error: &(dyn Error + Send + Sync + 'static)
 }
 
 /// 在回调线程上记日志与调 `on_failure`.
-fn failure_options(threads: &CallbackThreads, on_failure: Option<Py<PyAny>>) -> FailureOptions {
+fn failure_options(
+    threads: &CallbackThreads,
+    on_failure: Option<Py<PyAny>>,
+    response_type: &Arc<MessageType>,
+) -> FailureOptions {
     let log_threads = threads.clone();
     let report = move |failure: &Failure| {
         let kind = match failure.kind {
@@ -81,11 +86,11 @@ fn failure_options(threads: &CallbackThreads, on_failure: Option<Py<PyAny>>) -> 
         );
     };
     let on_failure = on_failure.map(|function| {
-        let (threads, function) = (threads.clone(), Arc::new(function));
+        let (threads, function, response_type) = (threads.clone(), Arc::new(function), response_type.clone());
         let hook = move |failure: &Failure, response: Value<'static>| {
-            let (function, error) = (function.clone(), failure.error.clone());
-            call_python(&threads, function, move |py| {
-                Ok((failure_exception(py, &*error), to_python(py, &response)?).into_pyobject(py)?.unbind())
+            let (error, ty) = (failure.error.clone(), response_type.clone());
+            call_python(&threads, function.clone(), response_type.clone(), move |py| {
+                Ok((failure_exception(py, &*error), ty.to_object(py, response)?).into_pyobject(py)?.unbind())
             })
         };
         Arc::new(hook) as Arc<FailureHook>
@@ -93,13 +98,17 @@ fn failure_options(threads: &CallbackThreads, on_failure: Option<Py<PyAny>>) -> 
     FailureOptions { on_failure, report: Some(Arc::new(report)) }
 }
 
-/// 在回调线程上以 `arguments` 调 `function`, 返回值转值树.
+/// 在回调线程上以 `arguments` 调 `function`, 返回的 `response_type` 应答转值树.
 fn call_python(
     threads: &CallbackThreads,
     function: Arc<Py<PyAny>>,
+    response_type: Arc<MessageType>,
     arguments: impl FnOnce(Python<'_>) -> PyResult<Py<PyTuple>> + Send + 'static,
 ) -> Result<Value<'static>, BoxError> {
-    let outcome = threads.call(move |py| Ok((function.clone_ref(py), arguments(py)?)), |returned| to_value(&returned?));
+    let outcome = threads.call(
+        move |py| Ok((function.clone_ref(py), arguments(py)?)),
+        move |returned| to_value(&returned?, &response_type),
+    );
     Ok(outcome.ok_or("进程正在退出")??)
 }
 
@@ -118,15 +127,18 @@ pub(crate) fn create_service(
     if on_failure.as_ref().is_some_and(|function| !function.bind(py).is_callable()) {
         return Err(PyTypeError::new_err("on_failure 应可调用: on_failure(error, response) -> response"));
     }
+    let session = session.inner.snapshot();
+    let (request_type, response_type) = service_types(py, &session, srv_type)?;
     let threads = CallbackThreads::start(py, &format!("rosz {srv_name}"), workers)?;
-    let options = ServiceOptions { workers, failure: failure_options(&threads, on_failure) };
+    let options = ServiceOptions { workers, failure: failure_options(&threads, on_failure, &response_type) };
     let (handler_threads, callback) = (threads.clone(), Arc::new(callback));
     let handler = move |request: Value<'static>, response: Value<'static>| {
-        call_python(&handler_threads, callback.clone(), move |py| {
-            Ok((to_python(py, &request)?, to_python(py, &response)?).into_pyobject(py)?.unbind())
+        let (request_type, ty) = (request_type.clone(), response_type.clone());
+        call_python(&handler_threads, callback.clone(), response_type.clone(), move |py| {
+            Ok((request_type.to_object(py, request)?, ty.to_object(py, response)?).into_pyobject(py)?.unbind())
         })
     };
-    let service = detach(py, || RUNTIME.block_on(session.inner.create_service(srv_type, srv_name, options, handler)))?
+    let service = detach(py, || RUNTIME.block_on(session.create_service(srv_type, srv_name, options, handler)))?
         .map_err(|e| to_py_err(py, e))?;
     Ok(Service {
         name: service.name().to_owned(),
@@ -136,9 +148,21 @@ pub(crate) fn create_service(
 }
 
 pub(crate) fn create_client(py: Python<'_>, session: &Session, srv_type: &str, srv_name: &str) -> PyResult<Client> {
-    let client = detach(py, || RUNTIME.block_on(session.inner.create_client(srv_type, srv_name)))?
-        .map_err(|e| to_py_err(py, e))?;
-    Ok(Client { inner: Mutex::new(Some(client)) })
+    let session = session.inner.snapshot();
+    let (request_type, response_type) = service_types(py, &session, srv_type)?;
+    let client =
+        detach(py, || RUNTIME.block_on(session.create_client(srv_type, srv_name)))?.map_err(|e| to_py_err(py, e))?;
+    Ok(Client { inner: Mutex::new(Some(client)), request_type, response_type })
+}
+
+/// 服务的请求与应答类型.
+fn service_types(
+    py: Python<'_>,
+    session: &rosz_access::Session,
+    srv_type: &str,
+) -> PyResult<(Arc<MessageType>, Arc<MessageType>)> {
+    let get = |part| MessageType::get(py, &session.registry(), &format!("{}_{part}", srv_type.trim_matches('/')));
+    Ok((get("Request")?, get("Response")?))
 }
 
 /// 服务端. `destroy()` (或出 `with`) 限时等已收到的请求处理完, 再撤销.
@@ -192,6 +216,8 @@ impl Service {
 #[pyclass(module = "rosz", frozen)]
 pub(crate) struct Client {
     inner: Mutex<Option<rosz_access::Client>>,
+    request_type: Arc<MessageType>,
+    response_type: Arc<MessageType>,
 }
 
 impl Client {
@@ -220,17 +246,17 @@ impl Client {
         Ok(self.client()?.service_is_ready())
     }
 
-    /// 按定义校验请求 dict 后调用, 返回应答 dict. 请求不合定义抛 `rosz.EncodeError`, 没有服务端抛 `rosz.ServiceUnavailable`,
+    /// 按定义校验请求 (类型对象或 dict) 后调用, 返回应答的类型对象. 请求不合定义抛 `rosz.EncodeError`, 没有服务端抛 `rosz.ServiceUnavailable`,
     /// 都什么也不发. 发出后结果未知的失败: 时限内没有应答抛 `rosz.CallTimeout`, 服务端下线抛 `rosz.ServerLost`.
     /// `timeout_sec` 最长 600 s, 为 None 时取此值 (同 rmw_zenoh 默认).
     #[pyo3(signature = (request, timeout_sec=None))]
     fn call(&self, py: Python<'_>, request: &Bound<'_, PyAny>, timeout_sec: Option<f64>) -> PyResult<Py<PyAny>> {
         let client = self.client()?;
-        let value = to_value(request)?;
+        let value = to_value(request, &self.request_type)?;
         let timeout = timeout_sec.map(duration);
         let response = block_on_interruptible(py, async move { client.call(&value, timeout).await })?
             .map_err(|e| to_py_err(py, e))?;
-        Ok(to_python(py, &response)?.unbind())
+        Ok(self.response_type.to_object(py, response)?.unbind())
     }
 
     /// 带首 `/` 的服务名

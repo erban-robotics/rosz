@@ -160,6 +160,11 @@ impl Registry {
         encode::encode(self, def, value)
     }
 
+    /// 按字段类型校验并收窄一个值, 规则与报错同 [`Registry::encode`] (错误路径从该字段之下起), 结果形状同解码结果.
+    pub fn coerce(&self, ty: &FieldType, value: &Value) -> Result<Value<'static>, EncodeError> {
+        encode::coerce(self, ty, value)
+    }
+
     /// 类型的零值: 数值 0, bool false, 字符串空, 不定长与有界数组空, 定长数组 N 个零值, 嵌套消息逐字段零值
     /// (同 rclpy 新建消息对象; `.msg` 里声明的默认值不取). 形状同解码结果, 可直接编码.
     pub fn zero_value(&self, name: &str) -> Result<Value<'static>, DecodeError> {

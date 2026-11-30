@@ -43,8 +43,8 @@ def rclpy_call(srv_type, name, *requests):
 
 
 def set_bool(request, response):
-    response["success"] = not request["data"]
-    response["message"] = f"rosz {request['data']} {threading.current_thread() is threading.main_thread()}"
+    response.success = not request.data
+    response.message = f"rosz {request.data} {threading.current_thread() is threading.main_thread()}"
     return response
 
 
@@ -63,7 +63,7 @@ def test_rclpy_client_round_trips_all_basic_types(rz):
     }  # fmt: skip
 
     def echo(req, _response):
-        return req
+        return req.to_dict()
 
     with rz.create_service("test_msgs/srv/BasicTypes", "/rosz/basic", echo):
         got = rclpy_call("test_msgs/srv/BasicTypes", "/rosz/basic", request)
@@ -97,9 +97,9 @@ def rclpy_server(name, delay_sec=0.0):
 
 
 def outcome_of(call):
-    """调用的应答, 或抛出的 rosz.CallError 的类型."""
+    """调用的应答 (dict), 或抛出的 rosz.CallError 的类型."""
     try:
-        return call()
+        return call().to_dict()
     except rosz.CallError as error:
         return type(error)
 
@@ -107,8 +107,11 @@ def outcome_of(call):
 def test_rosz_client_calls_rclpy_server(rz):
     with rclpy_server("/rclpy/set_bool"):
         client = rz.create_client("std_srvs/srv/SetBool", "/rclpy/set_bool")
-        got = [client.wait_for_service(timeout_sec=10), client.call({"data": True}, timeout_sec=10)]
-    assert got == [True, {"success": True, "message": "rclpy True"}]
+        request, response = (rosz.message_class(f"std_srvs/srv/SetBool_{part}") for part in ("Request", "Response"))
+        got = [client.wait_for_service(timeout_sec=10), client.call(request(data=True), timeout_sec=10)]
+        with pytest.raises(rosz.EncodeError, match="SetBool_Request, 实为 std_srvs/srv/SetBool_Response"):
+            client.call(response())
+    assert got == [True, response(success=True, message="rclpy True")]
 
 
 def test_call_right_after_connect_finds_server():
@@ -152,16 +155,16 @@ def test_on_failure_fills_project_receipt(rz):
     subprocess.run([str(REPO / "scripts/jazzy/erban_interfaces.sh"), CONTAINER], check=True)
 
     def get_preset(request, response):
-        if request["name"] == "boom":
+        if request.name == "boom":
             raise RuntimeError("预设坏了")
-        if request["name"] == "bad":
+        if request.name == "bad":
             return {"preset_yaml": 1}
-        response["preset_yaml"] = f"name: {request['name']}"
+        response.preset_yaml = f"name: {request.name}"
         return response
 
     def fill_receipt(error, response):
         detail = {"path": error.path} if isinstance(error, rosz.EncodeError) else {"lines": traceback.format_tb(error.__traceback__)}
-        response["receipt"] = {"code": 5, "message": str(error), "detail_json": json.dumps(detail)}
+        response.receipt = {"code": 5, "message": str(error), "detail_json": json.dumps(detail)}
         return response
 
     with rz.create_service("erban_interfaces/srv/GetPreset", "/rosz/get_preset", get_preset, on_failure=fill_receipt):
@@ -191,7 +194,7 @@ def test_failed_handler_gets_zero_response_and_logs_traceback(rz, caplog):
         "std_srvs/srv/SetBool", "/rosz/bad_hook", boom, on_failure=bad_hook
     ):
         clients = [rz.create_client("std_srvs/srv/SetBool", name) for name in ("/rosz/boom", "/rosz/bad_hook")]
-        got = [c.wait_for_service(timeout_sec=5) and c.call({"data": True}, timeout_sec=5) for c in clients]
+        got = [c.wait_for_service(timeout_sec=5) and c.call({"data": True}, timeout_sec=5).to_dict() for c in clients]
     logged = [str(record.exc_info[1]) for record in caplog.records if record.name == "rosz"]
     assert (got, logged) == ([{"success": False, "message": ""}] * 2, ["坏了", "坏了", "钩子也坏了"])
 
@@ -228,7 +231,8 @@ def test_destroy_waits_for_running_handler_up_to_timeout(rz, timeout_sec, outcom
     assert (got, destroy_sec < 5, client.service_is_ready()) == (outcome, True, False)
 
 
-# 共享会话进程的退出: 主线程做完就结束, 守护线程停在 rosz 的阻塞调用里, 两个服务的 callback 正在跑 (一个占着 GIL, 一个频繁让出)
+# 共享会话进程的退出: 主线程做完就结束, 守护线程停在 rosz 的阻塞调用里或在转换消息, 两个服务的 callback 正在跑 (一个占着 GIL,
+# 一个频繁让出), 一个服务不停地收发带嵌套消息与数组的类型对象
 EXIT_WITH_CALLS_IN_FLIGHT = """
 import threading, time, rosz
 
@@ -236,9 +240,15 @@ TYPE = "std_srvs/srv/SetBool"
 session = rosz.shared()
 session.add_msg_dirs([{msg_dir!r}])
 assert session is rosz.shared()
-session.create_client("test_msgs/srv/BasicTypes", "/rosz/exit/added")  # 类型来自 add_msg_dirs
+ECHO_TYPE = "test_msgs/srv/Arrays"  # 来自 add_msg_dirs
+Request, Response = (rosz.message_class(f"{{ECHO_TYPE}}_{{part}}") for part in ("Request", "Response"))
 
 running = [threading.Event(), threading.Event()]
+
+def echo(request, response):
+    assert (type(request), type(response)) == (Request, Response)
+    response.basic_types_values = request.basic_types_values
+    return Response(int32_values=request.int32_values, basic_types_values=response.basic_types_values)
 
 def spin(request, response):
     running[0].set()
@@ -256,15 +266,20 @@ def forever(function):
             function()
     threading.Thread(target=loop, daemon=True).start()
 
-services, clients = [], []
-for name, callback in (("echo", lambda _, response: response), ("spin", spin), ("nap", nap)):
-    services.append(session.create_service(TYPE, f"/rosz/exit/{{name}}", callback))
-    clients.append(session.create_client(TYPE, f"/rosz/exit/{{name}}"))
-    assert clients[-1].wait_for_service(timeout_sec=5)
-for client in clients:
-    forever(lambda client=client: client.call({{"data": True}}))
+services = []
+for name, kind, callback, request in (
+    ("echo", ECHO_TYPE, echo, Request(int32_values=[1, 2, 3])),
+    ("spin", TYPE, spin, {{"data": True}}),
+    ("nap", TYPE, nap, {{"data": True}}),
+):
+    services.append(session.create_service(kind, f"/rosz/exit/{{name}}", callback))
+    client = session.create_client(kind, f"/rosz/exit/{{name}}")
+    assert client.wait_for_service(timeout_sec=5)
+    if name == "echo":
+        assert client.call(request).int32_values.tolist() == [1, 2, 3]
+    forever(lambda client=client, request=request: client.call(request))
 subscription = session.subscribe(["/joint_states"])
-forever(subscription.recv)
+forever(lambda: subscription.recv().value)
 missing = session.create_client(TYPE, "/rosz/exit/missing")
 forever(missing.wait_for_service)
 assert all(event.wait(10) for event in running)

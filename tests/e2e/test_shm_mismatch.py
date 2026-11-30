@@ -42,7 +42,7 @@ with session.subscribe(["/big"]) as subscription:
             errors.append(message.error)
 
 def reply(request, response):
-    response["message"] = "x" * 300_000
+    response.message = "x" * 300_000
     return response
 
 with peer.create_service("std_srvs/srv/SetBool", "/big_reply", reply):

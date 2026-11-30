@@ -8,7 +8,7 @@
 
 use thiserror::Error;
 
-use crate::cdr::Lookup;
+use crate::cdr::{self, Lookup};
 use crate::msg::{Array, BaseType, FieldType, MessageDef, Primitive};
 use crate::value::Value;
 
@@ -18,7 +18,8 @@ const HEADER: [u8; 4] = [0, 1, 0, 0];
 pub enum EncodeError {
     #[error("没有类型 {0} 的定义")]
     MissingType(String),
-    #[error("字段 {path}: {reason}")]
+    /// 值本身不合 (不在某个字段里) 时 `path` 为空
+    #[error("{}{reason}", if path.is_empty() { String::new() } else { format!("字段 {path}: ") })]
     Field { path: String, reason: String },
 }
 
@@ -36,6 +37,20 @@ pub(crate) fn encode(lookup: &impl Lookup, def: &MessageDef, value: &Value) -> R
     let mut writer = Writer { buf: HEADER.to_vec(), path: Vec::new() };
     writer.message(lookup, def, value)?;
     Ok(writer.buf)
+}
+
+/// 按字段类型校验并收窄一个值. 规则就是编码的规则: 编码再解码, 所以形状同解码结果.
+pub(crate) fn coerce(lookup: &impl Lookup, ty: &FieldType, value: &Value) -> Result<Value<'static>, EncodeError> {
+    let mut writer = Writer { buf: HEADER.to_vec(), path: Vec::new() };
+    writer.field(lookup, ty, value)?;
+    let decoded = cdr::decode_field(lookup, ty, &writer.buf);
+    decoded.map(Value::into_owned).map_err(|e| writer.error(e.to_string()))
+}
+
+/// 没有此字段时的原因, 列出合法字段. 编码与绑定共用.
+pub fn unknown_field<'a>(type_name: &str, legal: impl IntoIterator<Item = &'a str>) -> String {
+    let legal: Vec<&str> = legal.into_iter().collect();
+    format!("{type_name} 没有此字段, 合法字段: {}", if legal.is_empty() { "无".into() } else { legal.join(", ") })
 }
 
 /// 数组元素或标量的数值视图.
@@ -96,9 +111,10 @@ impl Writer {
         let Value::Message(given) = value else {
             return Err(self.error(format!("应为消息 {} (dict), 实为 {}", def.name, describe(value))));
         };
-        if let Some((extra, _)) = given.iter().find(|(name, _)| !def.fields.iter().any(|f| f.name == *name) || def.is_empty) {
+        let legal = def.value_fields();
+        if let Some((extra, _)) = given.iter().find(|(name, _)| !legal.iter().any(|f| f.name == *name)) {
             self.path.push(extra.to_string());
-            return Err(self.error(format!("{} 没有此字段", def.name)));
+            return Err(self.error(unknown_field(&def.name, legal.iter().map(|f| &*f.name))));
         }
         if def.is_empty {
             self.buf.push(0);
@@ -124,10 +140,9 @@ impl Writer {
                 None => return Err(self.error(format!("应为数组, 实为 {}", describe(value)))),
             },
         };
+        ty.array.check_len(len).map_err(|reason| self.error(reason))?;
         match ty.array {
             Array::Single => return self.single(lookup, &ty.base, value),
-            Array::Fixed(n) if len != n => return Err(self.error(format!("定长数组应有 {n} 个元素, 实有 {len}"))),
-            Array::Bounded(bound) if len > bound => return Err(self.error(format!("至多 {bound} 个元素, 实有 {len}"))),
             Array::Fixed(_) => {}
             Array::Bounded(_) | Array::Unbounded => self.length(len)?,
         }

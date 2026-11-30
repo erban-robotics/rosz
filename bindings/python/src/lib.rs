@@ -1,4 +1,4 @@
-//! rosz Python 绑定 (同步接口). 消息值为 dict, 数值数组与图像为 numpy.
+//! rosz Python 绑定 (同步接口). 消息值为类型对象 (见 [`message`]), 数值数组与图像为 numpy.
 //!
 //! 取消息的预期内失败用返回值: 超时为 None, 解不了的消息 `value` 为 None 且 `error` 为原因.
 //! 服务调用失败抛 `CallError` 的子类; 程序错误 (话题不存在, 用法不对) 与连接失败也抛异常.
@@ -6,6 +6,7 @@
 mod callback;
 mod collect;
 mod exit;
+mod message;
 mod publish;
 mod service;
 mod value;
@@ -17,10 +18,10 @@ use numpy::{PyArray1, PyArrayMethods};
 use pyo3::exceptions::{PyConnectionError, PyIndexError, PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList};
-use rosz_access::{AlignError, Error, Registry, Value};
+use rosz_access::{AlignError, Error, Registry};
 
 use exit::{SIGNAL_POLL, block_on_interruptible, detach};
+use message::MessageType;
 
 pyo3::create_exception!(rosz, TopicNotFound, PyLookupError, "话题不存在; `candidates` 为最相近的已知话题");
 
@@ -52,9 +53,8 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
 fn connect(py: Python<'_>, router: Option<String>, domain: Option<u32>, msg_dirs: Option<Vec<String>>) -> PyResult<Session> {
     callback::start_warning_thread(py)?;
     let mut registry = Registry::builtin();
-    for dir in msg_dirs.unwrap_or_default() {
-        registry.add_dir(&dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
-    }
+    let msg_dirs = msg_dirs.unwrap_or_default();
+    message::load_msg_dirs(&msg_dirs, || msg_dirs.iter().try_for_each(|dir| registry.add_dir(dir).map(drop)))?;
     let session = detach(py, || RUNTIME.block_on(rosz_access::Session::open(router.as_deref(), domain, registry)))?
         .map_err(|e| to_py_err(py, e))?;
     Ok(Session { inner: session })
@@ -99,7 +99,7 @@ impl Session {
     /// 追加 `.msg` / `.srv` 目录 (同 `connect(msg_dirs=...)`), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
     /// 任一目录失败抛 ValueError, 都不追加.
     fn add_msg_dirs(&self, msg_dirs: Vec<String>) -> PyResult<()> {
-        self.inner.add_msg_dirs(msg_dirs).map_err(|e| PyValueError::new_err(e.to_string()))
+        message::load_msg_dirs(&msg_dirs, || self.inner.add_msg_dirs(&msg_dirs))
     }
 
     /// 当前全部有发布端的话题.
@@ -167,9 +167,9 @@ impl Session {
         publish::create_publisher(py, self, msg_type, topic, qos_profile)
     }
 
-    /// 建服务端 (仿 rclpy, 无 spin): `callback(request: dict, response: dict) -> dict`, response 为零值应答.
-    /// callback 只在本服务自有的线程里跑 (`workers` 个, 默认 1). 失败时回 `on_failure(error, response) -> dict` 的返回值
-    /// (response 为零值应答), 没给时回零值应答; 失败都记日志, 见 README "服务".
+    /// 建服务端 (仿 rclpy, 无 spin): `callback(request, response) -> response`, 两个参数是类型对象, response 为零值应答;
+    /// 返回类型对象或 dict. callback 只在本服务自有的线程里跑 (`workers` 个, 默认 1). 失败时回 `on_failure(error, response)`
+    /// 的返回值 (response 为零值应答), 没给时回零值应答; 失败都记日志, 见 README "服务".
     #[pyo3(signature = (srv_type, srv_name, callback, workers=1, on_failure=None))]
     fn create_service(
         &self,
@@ -183,7 +183,7 @@ impl Session {
         service::create_service(py, self, srv_type, srv_name, callback, workers, on_failure)
     }
 
-    /// 建通用服务客户端 (仿 rclpy): `client.wait_for_service(timeout_sec)`, `client.call(dict, timeout_sec)`.
+    /// 建通用服务客户端 (仿 rclpy): `client.wait_for_service(timeout_sec)`, `client.call(request, timeout_sec)`.
     fn create_client(&self, py: Python<'_>, srv_type: &str, srv_name: &str) -> PyResult<service::Client> {
         service::create_client(py, self, srv_type, srv_name)
     }
@@ -334,14 +334,17 @@ impl Message {
     fn payload<'py>(&self, py: Python<'py>) -> Bound<'py, pyo3::types::PyBytes> {
         pyo3::types::PyBytes::new(py, &self.inner.payload)
     }
-    /// 值树 (dict); 解不了为 None, 原因见 `error`
+    /// 类型对象 (`rosz.message_class(msg.type)` 的实例, 见其说明); 解不了为 None, 原因见 `error`
     #[getter]
     fn value(&self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         if let Some(cached) = self.value.get() {
             return Ok(cached.as_ref().map(|v| v.clone_ref(py)));
         }
         let converted = match self.inner.value() {
-            Ok(value) => Some(to_python(py, &value)?.unbind()),
+            Ok(value) => {
+                let message_type = MessageType::get(py, self.inner.registry(), &self.inner.type_name)?;
+                Some(message_type.to_object(py, value)?.unbind())
+            }
             Err(_) => None,
         };
         Ok(self.value.get_or_init(|| converted).as_ref().map(|v| v.clone_ref(py)))
@@ -447,53 +450,6 @@ impl AlignedFrame {
     }
 }
 
-pub(crate) fn to_python<'py>(py: Python<'py>, value: &Value) -> PyResult<Bound<'py, PyAny>> {
-    macro_rules! array {
-        ($v:expr) => {
-            PyArray1::from_slice(py, $v).into_any()
-        };
-    }
-    Ok(match value {
-        Value::Bool(v) => v.into_pyobject(py)?.to_owned().into_any(),
-        Value::I8(v) => v.into_pyobject(py)?.into_any(),
-        Value::U8(v) => v.into_pyobject(py)?.into_any(),
-        Value::I16(v) => v.into_pyobject(py)?.into_any(),
-        Value::U16(v) => v.into_pyobject(py)?.into_any(),
-        Value::I32(v) => v.into_pyobject(py)?.into_any(),
-        Value::U32(v) => v.into_pyobject(py)?.into_any(),
-        Value::I64(v) => v.into_pyobject(py)?.into_any(),
-        Value::U64(v) => v.into_pyobject(py)?.into_any(),
-        Value::F32(v) => (*v as f64).into_pyobject(py)?.into_any(),
-        Value::F64(v) => v.into_pyobject(py)?.into_any(),
-        Value::String(v) => v.into_pyobject(py)?.into_any(),
-        Value::Message(fields) => {
-            let dict = PyDict::new(py);
-            for (name, field) in fields {
-                dict.set_item(&**name, to_python(py, field)?)?;
-            }
-            dict.into_any()
-        }
-        Value::List(items) => {
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(to_python(py, item)?)?;
-            }
-            list.into_any()
-        }
-        Value::Bytes(v) => array!(v),
-        Value::Bools(v) => array!(v),
-        Value::I8s(v) => array!(v),
-        Value::I16s(v) => array!(v),
-        Value::U16s(v) => array!(v),
-        Value::I32s(v) => array!(v),
-        Value::U32s(v) => array!(v),
-        Value::I64s(v) => array!(v),
-        Value::U64s(v) => array!(v),
-        Value::F32s(v) => array!(v),
-        Value::F64s(v) => array!(v),
-    })
-}
-
 #[pymodule]
 fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
@@ -508,6 +464,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AlignedFrame>()?;
     m.add_class::<collect::Collector>()?;
     value::register(m)?;
+    message::register(m)?;
     publish::register(m)?;
     service::register(m)?;
     exit::register(m)?;
