@@ -20,7 +20,7 @@ const WORKAROUND: &str =
     "换用其他版本的 router (如 zenohd 1.7.2), 或在 router 配置里关 SHM (transport/shared_memory/enabled: false)";
 
 static WARNING_HOOK: OnceLock<fn(&str)> = OnceLock::new();
-/// 已告警过的 router 与段, 每个只告警一次 (坏载荷会一直来)
+/// 已告警过的 router, 段与没收下的 TF 变换, 每个只告警一次 (坏数据会一直来)
 static WARNED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
 
 /// 设置本进程诊断告警的去处, 只有首次设置生效; 没设为 `tracing` 记 warn.
@@ -29,7 +29,8 @@ pub fn set_warning_hook(hook: fn(&str)) {
     let _ = WARNING_HOOK.set(hook);
 }
 
-fn warn_once(key: String, text: String) {
+/// 告警一次: `key` 已告警过则不再告警.
+pub(crate) fn warn_once(key: String, text: String) {
     if !WARNED.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
         return;
     }

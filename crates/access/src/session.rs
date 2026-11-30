@@ -3,8 +3,9 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{OnceCell, mpsc};
 
+use crate::tf::TfBuffer;
 use crate::transport::{self, Endpoint, Qos, RawSubscriber, Transport};
 use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
 
@@ -38,6 +39,8 @@ pub struct Session {
 }
 
 struct Inner {
+    /// 首次用到时建, 快照共用
+    tf: Arc<OnceCell<TfBuffer>>,
     transport: Transport,
     /// 整份替换: 追加目录不影响已建的端点与订阅, 它们各留一份建立时的
     registry: RwLock<Arc<Registry>>,
@@ -51,11 +54,16 @@ impl Session {
         let transport = Transport::open(endpoint.clone(), domain)
             .await
             .map_err(|source| Error::Connect { router: endpoint, source })?;
-        Ok(Session { inner: Arc::new(Inner { transport, registry: RwLock::new(Arc::new(registry)) }) })
+        let inner = Inner { tf: Arc::default(), transport, registry: RwLock::new(Arc::new(registry)) };
+        Ok(Session { inner: Arc::new(inner) })
     }
 
     pub(crate) fn transport(&self) -> &Transport {
         &self.inner.transport
+    }
+
+    pub(crate) fn tf_cell(&self) -> &OnceCell<TfBuffer> {
+        &self.inner.tf
     }
 
     /// 当前的注册表.
@@ -78,7 +86,11 @@ impl Session {
     /// 同一连接, 注册表固定为当前这份: 之后在原会话上追加目录对它没有影响.
     /// 要与自己建的端点用同一份定义时, 从快照取 [`Session::registry`] 并在快照上建端点.
     pub fn snapshot(&self) -> Session {
-        let inner = Inner { transport: self.inner.transport.clone(), registry: RwLock::new(self.registry()) };
+        let inner = Inner {
+            tf: self.inner.tf.clone(),
+            transport: self.inner.transport.clone(),
+            registry: RwLock::new(self.registry()),
+        };
         Session { inner: Arc::new(inner) }
     }
 

@@ -228,7 +228,7 @@ impl Client {
 }
 
 /// 秒数转时长; 负数为 0, 大到放不下 (如 inf) 为最长.
-fn duration(sec: f64) -> Duration {
+pub(crate) fn duration(sec: f64) -> Duration {
     Duration::try_from_secs_f64(sec.max(0.0)).unwrap_or(Duration::MAX)
 }
 
