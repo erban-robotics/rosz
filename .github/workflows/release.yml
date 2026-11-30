@@ -1,4 +1,4 @@
-# 推 vX.Y.Z tag: 构建 Python wheel (x86_64 + aarch64, abi3, py3.8+), WASM 与 rosz-ui 的 npm tgz, CLI 静态二进制 (musl), 挂到 GitHub Release.
+# 推 vX.Y.Z tag: 跑互通测试, 构建 Python wheel (x86_64 + aarch64, abi3, py3.8+), WASM 与 rosz-ui 的 npm tgz, CLI 静态二进制 (musl), 挂到 GitHub Release.
 # 只用 GitHub 托管 runner (公开仓库下 fork PR 可在自托管 runner 上执行代码, 不用 .99)
 name: release
 on:
@@ -19,6 +19,11 @@ jobs:
             v=$(node -p "require('./$pkg').version")
             test "$v" = "$version" || { echo "$pkg 版本 $v 与 Cargo.toml 版本 $version 不符"; exit 1; }
           done
+
+  # 互通测试: release 任务依赖它, 不过则不发布
+  e2e:
+    needs: version
+    uses: ./.github/workflows/e2e.yml
 
   wheels:
     needs: version
@@ -143,7 +148,7 @@ jobs:
           path: dist/rosz-*
 
   release:
-    needs: [wheels-smoke, web, cli]
+    needs: [e2e, wheels-smoke, web, cli]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

@@ -1,0 +1,20 @@
+# 互通测试 (jazzy 容器内的 rclpy 对端, 入口 scripts/jazzy/ci.sh 与本地相同): 任意分支推送与 PR 都跑; release.yml 也调用它, 不过则不发布.
+# 只用 GitHub 托管 runner (公开仓库不用自托管), ubuntu-24.04 自带 docker
+name: e2e
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: pipx install uv
+      - run: scripts/jazzy/ci.sh

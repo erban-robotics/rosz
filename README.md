@@ -191,13 +191,19 @@ npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + esli
 
 前端 (WASM 包, rosz-ui, 查看器前端) 为仓库根的一个 npm workspace, 依赖装在根 `node_modules`, 锁文件为根 `package-lock.json`. WASM 包的 workspace 成员是 `bindings/wasm/pkg` (由 `build.sh` 生成), 所以 `npm install` 前须先 `bindings/wasm/build.sh`. rosz-ui 依赖本地 WASM 包, 查看器前端经 vite alias 与 tsconfig `paths` 直接用 rosz-ui 源码, 改解码或 UI 不用先发版.
 
-互通测试用一次性 jazzy 容器发布 (不连机器人), 本机在无 ROS 的 venv 里装 wheel 接收:
+互通测试用一次性 jazzy 容器作对端 (不连机器人), 本机在无 ROS 的 venv 里装现编的 wheel 来测. 依赖 docker, cargo, uv. 本地与 CI (`.github/workflows/e2e.yml`, 任意分支推送与 PR 都跑) 用同一个入口, 从全新容器开始, 跑完删容器:
 
 ```bash
-scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.11)
+scripts/jazzy/ci.sh
+ROSZ_JAZZY_PORT=7460 ROSZ_E2E_DIR=/tmp/rosz-e2e-b scripts/jazzy/ci.sh rosz-jazzy-b -k service   # 并行跑须错开端口, 工作目录与容器名; 容器名后的参数交给 pytest
+```
+
+端口默认 7447, 已被占用时报错退出, 不会误连别的 router. `tests/e2e` 下新增的 `test_*.py` 自动收集. 反复改代码时可留着容器, 分步跑:
+
+```bash
+scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.11)
 scripts/jazzy/start.sh                     # 容器内起 rmw_zenohd (7447) 与测试发布端
-(cd bindings/python && maturin build --release --zig --compatibility manylinux2014 --out ../../dist)   # 需在装了 maturin 与 ziglang 的 venv 里跑
-scripts/jazzy/e2e.sh
+scripts/jazzy/e2e.sh                       # 现编 wheel 与 CLI 并跑测试, 改完代码重跑这一步即可
 docker rm -f rosz-jazzy
 ```
 
@@ -215,4 +221,4 @@ target/release/rosz view --router tcp/127.0.0.1:7447
 
 ## 发版
 
-整个仓库统一版本号: `Cargo.toml` 的 `workspace.package.version` 为准, Python 包同此, `bindings/wasm/package.json` 与 `packages/rosz-ui/package.json` 的 `version` 须手动改成同一个 (发版时检查; 打包时也从 `Cargo.toml` 取), 改后 `cargo check` 与 `bindings/wasm/build.sh && npm install` 更新两个锁文件. 合进 main 后手动推 `vX.Y.Z` tag, GitHub 托管 runner (`.github/workflows/release.yml`) 构建 wheel (两架构), WASM tgz, rosz-ui tgz (`packages/rosz-ui/pack.sh`, 其对 rosz-wasm 的依赖改写为同版本 Release 地址), 查看器前端与 CLI 二进制并挂到 Release. CLI 二进制编进同一任务构建的查看器前端, 构建后检查前端已嵌入, 所以 Release 上的 `rosz` 即带界面的查看器单文件.
+整个仓库统一版本号: `Cargo.toml` 的 `workspace.package.version` 为准, Python 包同此, `bindings/wasm/package.json` 与 `packages/rosz-ui/package.json` 的 `version` 须手动改成同一个 (发版时检查; 打包时也从 `Cargo.toml` 取), 改后 `cargo check` 与 `bindings/wasm/build.sh && npm install` 更新两个锁文件. 合进 main 后手动推 `vX.Y.Z` tag, GitHub 托管 runner (`.github/workflows/release.yml`) 先调 `e2e.yml` 跑互通测试 (不过则不建 Release), 并构建 wheel (两架构), WASM tgz, rosz-ui tgz (`packages/rosz-ui/pack.sh`, 其对 rosz-wasm 的依赖改写为同版本 Release 地址), 查看器前端与 CLI 二进制并挂到 Release. CLI 二进制编进同一任务构建的查看器前端, 构建后检查前端已嵌入, 所以 Release 上的 `rosz` 即带界面的查看器单文件.
