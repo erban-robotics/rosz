@@ -1,4 +1,4 @@
-"""采集互通测试: jazzy 容器 (rmw_zenoh_cpp 0.2.11) 发布, 本机 rosz 采集写 MCAP, 读回核对条数与字段.
+"""采集互通测试: jazzy 容器 (rmw_zenoh_cpp 0.2.13) 发布, 本机 rosz 采集写 MCAP, 读回核对条数与字段.
 
 由 scripts/jazzy/e2e.sh 运行; 除 test_e2e.py 的环境变量外还需 ROSZ_JAZZY_CONTAINER (容器名, 用来拉起额外发布端).
 常驻发布端见 scripts/jazzy/publish.py, 晚上线 / transient_local / 重启的发布端见 scripts/jazzy/publish_collect.py.

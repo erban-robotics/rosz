@@ -231,7 +231,7 @@ impl Transport {
             .node
             .create_sub_impl::<RawBytes>(&publisher.topic, Some(publisher.type_info()))
             .with_qos(qos.to_hiroz())
-            // rmw_zenoh_cpp 0.2.11 不认 CPU buffer group: 不入组, token 与线上一致
+            // rmw_zenoh_cpp 0.2.13 不认 CPU buffer group: 不入组, token 与线上一致
             .with_buffer_group(hiroz::BufferGroup::Off);
         blocking(move || {
             let queue: Arc<OnceLock<Arc<BoundedQueue<Sample>>>> = Arc::default();

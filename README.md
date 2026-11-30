@@ -2,7 +2,7 @@
 
 不装 ROS 即可读取 ROS 2 (rmw_zenoh) 话题: 直连 Zenoh router, 靠 liveliness token 发现话题, 按内置 `.msg` / `.srv` (common_interfaces jazzy 全套 + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
 
-支持订阅, 发布, 采集写 MCAP, 服务的 server 与 client (不含 action). 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.11 / router 1.7.2 互通), 以 client 模式连 router.
+支持订阅, 发布, 采集写 MCAP, 服务的 server 与 client (不含 action). 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
 
 ## 安装
 
@@ -178,7 +178,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 | `bindings/wasm` | wasm-bindgen 模块与 npm 包 |
 | `packages/rosz-ui` | 共享可视化 UI 包 `@erban-robotics/rosz-ui` (原 erban-robotics/rosz-ui 仓库, 带历史并入), 见 [其 README](packages/rosz-ui/README.md) |
 | `messages` | 内置 `.msg` / `.srv` 与解码金样本, 见 [messages/README.md](messages/README.md) |
-| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.11): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 与服务对端 (`service.py`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
+| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 与服务对端 (`service.py`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
 | `tests/e2e` | 互通测试 (pytest) |
 
 ## 开发与测试
@@ -201,7 +201,7 @@ ROSZ_JAZZY_PORT=7460 ROSZ_E2E_DIR=/tmp/rosz-e2e-b scripts/jazzy/ci.sh rosz-jazzy
 端口默认 7447, 已被占用时报错退出, 不会误连别的 router. `tests/e2e` 下新增的 `test_*.py` 自动收集. 反复改代码时可留着容器, 分步跑:
 
 ```bash
-scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.11)
+scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.13)
 scripts/jazzy/start.sh                     # 容器内起 rmw_zenohd (7447) 与测试发布端
 scripts/jazzy/e2e.sh                       # 现编 wheel 与 CLI 并跑测试, 改完代码重跑这一步即可
 docker rm -f rosz-jazzy
