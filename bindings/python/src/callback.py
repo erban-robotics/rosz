@@ -18,6 +18,10 @@ def log_error(text, error):
     logging.getLogger("rosz").error("%s: %s", text, error, exc_info=error)
 
 
+def is_accepted(accept, goal):
+    return bool(accept(goal))
+
+
 def _run(calls):
     for call in calls:
         _execute(call)

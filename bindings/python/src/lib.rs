@@ -3,6 +3,7 @@
 //! 取消息的预期内失败用返回值: 超时为 None, 解不了的消息 `value` 为 None 且 `error` 为原因.
 //! 服务调用失败抛 `CallError` 的子类; 程序错误 (话题不存在, 用法不对) 与连接失败也抛异常.
 
+mod action;
 mod callback;
 mod collect;
 mod exit;
@@ -47,11 +48,11 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
     }
 }
 
-/// 连 Zenoh router. `router` 未给时取环境变量 `ROSZ_ROUTER`; `msg_dirs` 为追加的 `.msg` 目录.
+/// 连 Zenoh router. `router` 未给时取环境变量 `ROSZ_ROUTER`; `msg_dirs` 为追加的 `.msg` / `.srv` / `.action` 目录.
 #[pyfunction]
 #[pyo3(signature = (router=None, domain=None, msg_dirs=None))]
 fn connect(py: Python<'_>, router: Option<String>, domain: Option<u32>, msg_dirs: Option<Vec<String>>) -> PyResult<Session> {
-    callback::start_warning_thread(py)?;
+    callback::start_log_thread(py)?;
     let mut registry = Registry::builtin();
     let msg_dirs = msg_dirs.unwrap_or_default();
     message::load_msg_dirs(&msg_dirs, || msg_dirs.iter().try_for_each(|dir| registry.add_dir(dir).map(drop)))?;
@@ -69,7 +70,7 @@ static SHARED: Mutex<Option<rosz_access::Session>> = Mutex::new(None);
 fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
     static OBJECT: PyOnceLock<Py<Session>> = PyOnceLock::new();
     OBJECT.get_or_try_init(py, || {
-        callback::start_warning_thread(py)?;
+        callback::start_log_thread(py)?;
         // 先释放 GIL 再等锁: 别的线程可能正持锁连接
         let open = || -> Result<rosz_access::Session, Error> {
             let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -96,7 +97,7 @@ struct Session {
 
 #[pymethods]
 impl Session {
-    /// 追加 `.msg` / `.srv` 目录 (同 `connect(msg_dirs=...)`), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
+    /// 追加 `.msg` / `.srv` / `.action` 目录 (同 `connect(msg_dirs=...)`), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
     /// 任一目录失败抛 ValueError, 都不追加.
     fn add_msg_dirs(&self, msg_dirs: Vec<String>) -> PyResult<()> {
         message::load_msg_dirs(&msg_dirs, || self.inner.add_msg_dirs(&msg_dirs))
@@ -186,6 +187,24 @@ impl Session {
     /// 建通用服务客户端 (仿 rclpy): `client.wait_for_service(timeout_sec)`, `client.call(request, timeout_sec)`.
     fn create_client(&self, py: Python<'_>, srv_type: &str, srv_name: &str) -> PyResult<service::Client> {
         service::create_client(py, self, srv_type, srv_name)
+    }
+
+    /// 建 action server (仿 rclpy, 无 spin), 同时至多执行 1 个 goal, 忙时立即拒绝. `handler(goal, handle)` 返回结果即 SUCCEEDED,
+    /// 返回 `rosz.Canceled(结果)` / `rosz.Aborted(结果)` 为对应终态, 抛异常为 ABORTED, 结果为 `on_failure(error, result)` 的返回值,
+    /// 没给时为零值. `accept(goal) -> bool` 决定接受与否, 须快. `handle` 见 `ServerGoalHandle`, 线程与时序见 README "action".
+    #[pyo3(signature = (action_type, action_name, handler, accept=None, result_timeout_sec=900.0, on_failure=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn create_action_server(
+        &self,
+        py: Python<'_>,
+        action_type: &str,
+        action_name: &str,
+        handler: Py<PyAny>,
+        accept: Option<Py<PyAny>>,
+        result_timeout_sec: f64,
+        on_failure: Option<Py<PyAny>>,
+    ) -> PyResult<action::ActionServer> {
+        action::create_server(py, self, action_type, action_name, handler, accept, result_timeout_sec, on_failure)
     }
 
     fn __repr__(&self) -> String {
@@ -467,6 +486,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     message::register(m)?;
     publish::register(m)?;
     service::register(m)?;
+    action::register(m)?;
     exit::register(m)?;
     Ok(())
 }

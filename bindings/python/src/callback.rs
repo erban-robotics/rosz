@@ -31,25 +31,29 @@ fn module(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
     MODULE.get_or_try_init(py, load).map(|module| module.bind(py))
 }
 
-/// `callback.py` 的 `log_error(text, error)`: 记到 logger "rosz", 带 traceback.
-pub(crate) fn log_error_function(py: Python<'_>) -> PyResult<Py<PyAny>> {
-    Ok(module(py)?.getattr("log_error")?.unbind())
+/// `callback.py` 里的函数.
+pub(crate) fn function(py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    Ok(module(py)?.getattr(name)?.unbind())
 }
 
-/// 起一个回调线程, 把 rosz 的诊断告警记到 logger "rosz"; 已起过则不做. 建会话前调: 告警都来自会话.
-pub(crate) fn start_warning_thread(py: Python<'_>) -> PyResult<()> {
-    static THREAD: OnceLock<CallbackThreads> = OnceLock::new();
-    if THREAD.get().is_none() {
-        let _ = THREAD.set(CallbackThreads::start(py, "rosz-warning", 1)?);
+/// 记日志的回调线程, 各端点共用, 不受它们自己的回调卡住影响
+static LOG_THREAD: OnceLock<CallbackThreads> = OnceLock::new();
+
+/// 起记日志的线程, 并把 rosz 的诊断告警记到 logger "rosz"; 已起过则不做. 建会话前调: 告警与失败都来自会话.
+pub(crate) fn start_log_thread(py: Python<'_>) -> PyResult<()> {
+    if LOG_THREAD.get().is_none() {
+        let _ = LOG_THREAD.set(CallbackThreads::start(py, "rosz-log", 1)?);
         rosz_access::set_warning_hook(|text| {
             let text = text.to_owned();
-            let log = move |py: Python<'_>| {
-                Ok((module(py)?.getattr("log_warning")?.unbind(), (text,).into_pyobject(py)?.unbind()))
-            };
-            THREAD.get().and_then(|thread| thread.call(log, |_| ()));
+            log(move |py| Ok((function(py, "log_warning")?, (text,).into_pyobject(py)?.unbind())));
         });
     }
     Ok(())
+}
+
+/// 在记日志的线程上调 `prepare` 给出的函数, 等它返回. 调用方不得持 GIL.
+pub(crate) fn log(prepare: impl FnOnce(Python<'_>) -> PyResult<Invocation> + Send + 'static) {
+    LOG_THREAD.get().and_then(|thread| thread.call(prepare, |_| ()));
 }
 
 /// 要调的函数与位置参数.

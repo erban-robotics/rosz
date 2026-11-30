@@ -16,14 +16,14 @@ use rosz_access::{
     BoxError, DecodeError, EncodeError, Failure, FailureHook, FailureKind, FailureOptions, ServiceOptions, Value,
 };
 
-use crate::callback::{CallbackThreads, log_error_function};
+use crate::callback::{self, CallbackThreads};
 use crate::exit::{block_on_interruptible, detach};
 use crate::message::MessageType;
 use crate::value::{self, to_value};
 use crate::{RUNTIME, Session, to_py_err};
 
 /// `destroy` 默认最多等这么久, 秒: 短于 `docker stop` 的 10 s 宽限, 长 callback 拖不到被强杀
-const DESTROY_TIMEOUT_SEC: f64 = 5.0;
+pub(crate) const DESTROY_TIMEOUT_SEC: f64 = 5.0;
 
 pyo3::create_exception!(rosz, CallError, PyException, "阻塞调用失败");
 pyo3::create_exception!(
@@ -64,26 +64,28 @@ fn failure_exception(py: Python<'_>, error: &(dyn Error + Send + Sync + 'static)
     exception.into_value(py).into_any()
 }
 
-/// 在回调线程上记日志与调 `on_failure`.
-fn failure_options(
+/// 失败记日志, 再在回调线程上调 `on_failure`. `endpoint` 为端点种类, 如 "服务".
+pub(crate) fn failure_options(
+    endpoint: &'static str,
     threads: &CallbackThreads,
     on_failure: Option<Py<PyAny>>,
     response_type: &Arc<MessageType>,
 ) -> FailureOptions {
-    let log_threads = threads.clone();
     let report = move |failure: &Failure| {
         let kind = match failure.kind {
             FailureKind::BadRequest => "请求不合定义",
             FailureKind::Handler => "callback 出错",
             FailureKind::BadResponse => "callback 返回值不合定义",
+            FailureKind::Accept => "accept 出错, 按拒绝应答",
+            FailureKind::OnCancel => "on_cancel 登记的函数出错",
             FailureKind::Hook => "on_failure 出错或返回值不合定义, 改回零值应答",
             FailureKind::Reply => "应答没有发出",
         };
-        let (text, error) = (format!("服务 {} {kind}", failure.name), failure.error.clone());
-        log_threads.call(
-            move |py| Ok((log_error_function(py)?, (text, failure_exception(py, &*error)).into_pyobject(py)?.unbind())),
-            |_| (),
-        );
+        let (text, error) = (format!("{endpoint} {} {kind}", failure.name), failure.error.clone());
+        callback::log(move |py| {
+            let arguments = (text, failure_exception(py, &*error)).into_pyobject(py)?.unbind();
+            Ok((callback::function(py, "log_error")?, arguments))
+        });
     };
     let on_failure = on_failure.map(|function| {
         let (threads, function, response_type) = (threads.clone(), Arc::new(function), response_type.clone());
@@ -130,7 +132,7 @@ pub(crate) fn create_service(
     let session = session.inner.snapshot();
     let (request_type, response_type) = service_types(py, &session, srv_type)?;
     let threads = CallbackThreads::start(py, &format!("rosz {srv_name}"), workers)?;
-    let options = ServiceOptions { workers, failure: failure_options(&threads, on_failure, &response_type) };
+    let options = ServiceOptions { workers, failure: failure_options("服务", &threads, on_failure, &response_type) };
     let (handler_threads, callback) = (threads.clone(), Arc::new(callback));
     let handler = move |request: Value<'static>, response: Value<'static>| {
         let (request_type, ty) = (request_type.clone(), response_type.clone());
@@ -228,7 +230,7 @@ impl Client {
 }
 
 /// 秒数转时长; 负数为 0, 大到放不下 (如 inf) 为最长.
-fn duration(sec: f64) -> Duration {
+pub(crate) fn duration(sec: f64) -> Duration {
     Duration::try_from_secs_f64(sec.max(0.0)).unwrap_or(Duration::MAX)
 }
 

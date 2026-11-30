@@ -95,12 +95,19 @@ pub(crate) fn load_msg_dirs(dirs: &[String], apply: impl FnOnce() -> Result<(), 
     Ok(())
 }
 
-/// 消息类型的类, 用法见 README. `type_name` 为 `包/msg/类型` (或 `包/类型`), `包/srv/类型_Request`, `包/srv/类型_Response`.
+/// 消息类型的类, 用法见 README. `type_name` 为 `包/msg/类型` (或 `包/类型`), `包/srv/类型_Request`, `包/srv/类型_Response`,
+/// `包/action/类型_Goal`, `包/action/类型_Result`, `包/action/类型_Feedback`.
 /// 在本进程已加载的定义里找: 内置的, 与 `connect(msg_dirs=...)`, `session.add_msg_dirs()` 追加的 (同名以后加的为准).
 /// 定义不变时总是返回同一个类. 类型未知抛 LookupError.
 #[pyfunction]
 fn message_class(py: Python<'_>, type_name: &str) -> PyResult<Py<PyType>> {
     let catalog = CATALOG.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    if catalog.get(&format!("{type_name}_SendGoal")).is_some() {
+        let message = format!(
+            "{type_name} 是 action, 没有自己的消息类: 用 {type_name}_Goal, {type_name}_Result 或 {type_name}_Feedback"
+        );
+        return Err(PyLookupError::new_err(message));
+    }
     if catalog.get(&format!("{type_name}_Request")).is_some() {
         let message = format!("{type_name} 是服务, 没有自己的消息类: 用 {type_name}_Request 或 {type_name}_Response");
         return Err(PyLookupError::new_err(message));

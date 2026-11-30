@@ -1,8 +1,8 @@
 # rosz
 
-不装 ROS 即可读取 ROS 2 (rmw_zenoh) 话题: 直连 Zenoh router, 靠 liveliness token 发现话题, 按内置 `.msg` / `.srv` (common_interfaces jazzy 全套 + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
+不装 ROS 即可读取 ROS 2 (rmw_zenoh) 话题: 直连 Zenoh router, 靠 liveliness token 发现话题, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
 
-支持订阅, 发布, 采集写 MCAP, 服务的 server 与 client (不含 action). 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
+支持订阅, 发布, 采集写 MCAP, 服务的 server 与 client, action 的 server. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
 
 ## 安装
 
@@ -112,10 +112,10 @@ with rz.subscribe(["/joint_states", "/tf"]) as sub:
 
 ### 类型对象
 
-收到的消息, 服务的请求与应答都是类型对象: 按 `.msg` / `.srv` 在运行时生成的类的实例. 发布, `call`, callback 的返回值既收类型对象也收 dict.
+收到的消息, 服务的请求与应答, action 的 goal 都是类型对象: 按 `.msg` / `.srv` / `.action` 在运行时生成的类的实例. 发布, `call`, feedback, callback 的返回值既收类型对象也收 dict.
 
 ```python
-PoseStamped = rosz.message_class("geometry_msgs/msg/PoseStamped")   # 服务用 "std_srvs/srv/SetBool_Request" 与 "..._Response"
+PoseStamped = rosz.message_class("geometry_msgs/msg/PoseStamped")   # 服务用 "std_srvs/srv/SetBool_Request" 与 "..._Response", action 用 "..._Goal", "..._Result" 与 "..._Feedback"
 pose = PoseStamped(header={"stamp": {"sec": 1, "nanosec": 0}, "frame_id": "base"})   # 没给的字段为零值
 pose.pose.position.x = 0.5                   # 赋值即校验; 字段写错抛 AttributeError 并列出合法字段
 pose.type_name                               # "geometry_msgs/msg/PoseStamped", 类上也有
@@ -190,18 +190,70 @@ except rosz.CallError:                       # CallTimeout 或 ServerLost: 已�
 - `call` 的请求不合定义抛 `rosz.EncodeError`, 什么也不发; 应答解不了抛 `rosz.DecodeError` (都是 ValueError 子类). `timeout_sec` 最长 600 s, 为 `None` 时取此值 (同 rmw_zenoh 自带默认配置的 `queries_default_timeout`). 等待中释放 GIL, 可 Ctrl-C. `service_is_ready()` 即时查.
 - 服务名为相对名时补成 `/名` (根命名空间). 服务端与客户端的 token 都挂在节点 `rosz` 下.
 
+### action
+
+目前只有 server (client 还没有), rclpy `ActionClient` 与 `ros2 action list / info / send_goal` 都能用. `ros2 action info` 按节点名查端点, 而 rosz 各会话的节点都叫 `rosz`: 同时有几个会话时它报的个数不准, `list` 与 `send_goal` 不受影响. 类型从内置与 `msg_dirs` 追加目录的 `<包>/action/<类型>.action` 运行时解析, goal, result, feedback 都是类型对象 (见上), 给出时也可用给全字段的 dict.
+
+```python
+rz = rosz.connect(msg_dirs=["/opt/erban_interfaces"])
+ACTION = "erban_interfaces/action/ExecActionPreset"
+Result, Feedback = (rosz.message_class(f"{ACTION}_{part}") for part in ("Result", "Feedback"))
+
+def execute(goal, handle):
+    if goal.preset_name not in presets:
+        return rosz.Aborted(Result(receipt=not_found))      # 要带原因的拒绝: 先接受, 再中止并把原因放进结果
+    handle.on_cancel(controller.stop)                       # 取消时打断下面阻塞的 move
+    for index, step in enumerate(presets[goal.preset_name]):
+        if handle.cancel_requested:
+            return rosz.Canceled(Result(receipt=canceled))
+        handle.publish_feedback(Feedback(step_index=index, step_name=step.name))
+        controller.move(step)
+    return Result(step_count=index + 1)                     # 普通返回值即 SUCCEEDED
+
+server = rz.create_action_server(ACTION, "/manip/action/exec_preset", execute)   # 留着引用, 没人引用即撤销
+server.destroy()                             # 或 with rz.create_action_server(...) as server: ; 取消在途 goal, 最多等 timeout_sec=5.0
+```
+
+- 终态由 handler 的返回定: 普通返回值为 SUCCEEDED, `rosz.Canceled(结果)` / `rosz.Aborted(结果)` 为 CANCELED / ABORTED. 取消只是请求, 到了之后 handler 仍可以普通返回 (SUCCEEDED, 同 rclpy). 没有取消请求就返回 `Canceled` 不合状态机, 记日志并改为 ABORTED, 结果照用.
+- handler 抛异常或结果不合定义时为 ABORTED, 记日志 (含 traceback), 结果为 `create_action_server(..., on_failure=fn)` 的 `fn(error, result) -> result` 的返回值, 规则同服务的 `on_failure`, 没给时为零值.
+- 同时至多执行 1 个 goal, 不排队不抢占: 忙时 (含在问 `accept`, 正在撤销) 立即拒绝. 空闲时由可选的 `accept(goal) -> bool` 决定, 没给就都接受. 协议的拒绝带不出原因, 要带原因就用上面 "先接受再 `Aborted`" 的写法.
+- 取消按协议支持按 id, 全部, 按接受时刻. 返回码同 rcl: 0 (没有选中的也是 0, 列表为空), 按 id 时另有 2 (没有这个 goal) 与 3 (已结束, 或已经在取消). 应答, status 与按时刻取消用的是同一个接受时刻.
+- 结果在 goal 结束后保留 `result_timeout_sec` (默认 900, 同 rclpy), 过期后再取是 UNKNOWN 与零值. 结束前可以有多方同时等结果. status 在每次状态变化时发全部 goal (transient_local, 深度 1), 过期本身不发.
+
+handler (与 `on_failure`) 在一个线程里跑, `accept` 与 `on_cancel` 登记的函数在另一个里跑. 应答 SendGoal / CancelGoal / GetResult 与发 status 的控制通路是单独的 Rust 线程, 不拿 GIL 也不等用户代码 (记日志也在别处), handler 在跑, 占着 GIL 或慢慢发 feedback 时都照常应答. 例外是网络拥塞: feedback 与应答走同一连接. 跨 server 的互斥由应用自己管.
+
+`handle` 可以交给别的线程用:
+
+- `handle.cancel_requested`: 已请求取消 (对端取消, 或 `destroy` 在等).
+- `handle.publish_feedback(feedback)`: 不合定义抛 `rosz.EncodeError`, 什么也不发. goal 已结束或 server 已撤销时不发也不抛. feedback 与结果分开传, 紧挨着结果发的最后几条, 对端可能先处理结果 (`ros2 action send_goal` 就会因此漏打印).
+- `handle.goal_id`: `unique_identifier_msgs/msg/UUID` 的类型对象.
+- `handle.on_cancel(fn)`: 登记取消时要调的 `fn()`, 供阻塞在外部调用里的 handler 打断自己. 可以在各阶段换着登记:
+  - 只留最后登记的, `on_cancel(None)` 为撤掉. 每次登记至多调一次. 返回时, 之前登记的要么不会再调, 要么已经调完, 所以撤掉之后再释放它用的资源是安全的.
+  - 登记时取消已经到了也会调, 调完才返回. 所以登记之后, 开始阻塞之前要查一次 `cancel_requested`. 查完与外部调用真正开始之间仍可能到取消, 外部的停止接口要能让紧接着开始的调用也停下, 否则 handler 还得自己再查.
+  - handler 返回后不再开始调. 已经在调的等它返回, goal 才结束, 所以它停不到之后的 goal.
+  - 在 `fn` 里再登记抛 `RuntimeError`.
+
+`accept` 与 `fn` 必须快. 它们出错或卡住时:
+
+| | 抛异常 | 卡住 |
+|---|---|---|
+| `accept` | 按拒绝应答, 记日志 | 5 s 后按拒绝应答并记日志, 之后返回什么都不算. 返回之前新 goal 一律立即拒绝, 取消与取结果照常 |
+| `on_cancel` 登记的 `fn` | 记日志, 取消照常 (`cancel_requested` 已为 True) | handler 返回了 goal 也停在 CANCELING, 等结果的一直等, 新 goal 一律拒绝, 取消照常应答. handler 再调 `on_cancel` 也会等 |
+
+`destroy(timeout_sec=5.0)` (出 `with` 时同此) 先拒绝新 goal, 置在途 goal 的 `cancel_requested` 并调 `on_cancel` 登记的函数 (状态转 CANCELING), 在时限内等它结束并把结果发给已在等的各方, 再撤销. 到时限就撤销返回: 不打断 handler, 其结果丢弃 (记日志), rosz 的调用方据 token 消失得知 server 下线, rclpy 的会一直等. 在自己的 handler, `accept`, `on_failure` 或 `on_cancel` 登记的函数里调时不等, 撤销在后台照样进行.
+
 ### 共享会话与进程退出
 
 同一进程里的多个使用方用 `rosz.shared()` 共用一个会话, 不必各自 `connect`:
 
 ```python
 rz = rosz.shared()                           # 首次调用时连接 (router 取 ROSZ_ROUTER), 之后都是同一个; 连不上抛 ConnectionError, 下次再试
-rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv 目录, 对之后新建的端点与订阅生效, 同名类型以后加的为准; connect() 的会话也能用
+rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv / .action 目录, 对之后新建的端点与订阅生效, 同名类型以后加的为准; connect() 的会话也能用
 ```
 
 共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
 
-进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback, 其调用方得到 `ServerLost`; 要等就先 `destroy()`. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
+进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务的调用方得到 `ServerLost`; 要等就先 `destroy()`. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
 
 按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务调用失败抛 `rosz.CallError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
 
@@ -216,9 +268,9 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
 
-`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg` 与 `.srv`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
+`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
 
 ## 浏览器 (WASM)
 
@@ -229,14 +281,14 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 | 目录 | 内容 |
 |---|---|
 | `crates/decode` | `rosz-decode`: `.msg` 注册表, XCDR1 解码与编码, RIHS01, MCAP schema 文本, 媒体解码 (JPEG 在 `jpeg` 开关后) |
-| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP) 与服务 |
+| `crates/access` | `rosz-access`: rmw_zenoh 话题发现, 订阅, 发布, 采集 (MCAP), 服务与 action server |
 | `apps/cli` | `rosz` 命令行 |
 | `apps/view` | `rosz-view`: 查看器后端 (`rosz view`); `web/` 为前端 (Vite + React + rosz-ui 源码), 构建产物编进二进制 |
 | `bindings/python` | PyO3 wheel |
 | `bindings/wasm` | wasm-bindgen 模块与 npm 包 |
 | `packages/rosz-ui` | 共享可视化 UI 包 `@erban-robotics/rosz-ui` (原 erban-robotics/rosz-ui 仓库, 带历史并入), 见 [其 README](packages/rosz-ui/README.md) |
-| `messages` | 内置 `.msg` / `.srv` 与解码金样本, 见 [messages/README.md](messages/README.md) |
-| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 与服务对端 (`service.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
+| `messages` | 内置 `.msg` / `.srv` / `.action` 与解码金样本, 见 [messages/README.md](messages/README.md) |
+| `scripts/jazzy` | 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13): 生成金样本, 互通测试的发布端, rclpy 订阅端 (`listen.py`) 服务对端 (`service.py`) 与 action 对端 (`action.py`), 触发 SHM 握手不兼容的 router (`shm_router.sh`), 测试用 erban_interfaces 现编 (`erban_interfaces.sh`) |
 | `tests/e2e` | 互通测试 (pytest) |
 
 ## 开发与测试
