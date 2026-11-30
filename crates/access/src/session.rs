@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use tokio::sync::{OnceCell, mpsc};
 
+use crate::cache::Caches;
 use crate::tf::TfBuffer;
 use crate::transport::{self, Endpoint, Qos, RawSubscriber, Transport};
 use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
@@ -32,6 +33,19 @@ pub async fn connect(router: Option<&str>) -> Result<Session, Error> {
     Session::open(router, None, Registry::builtin()).await
 }
 
+/// 由代表发布端与发布端个数得话题信息.
+pub(crate) fn topic_info(registry: &Registry, publisher: &Endpoint, count: usize) -> TopicInfo {
+    let type_name = publisher.ros_type();
+    TopicInfo {
+        name: publisher.topic.clone(),
+        decodability: registry.check(&type_name, Some(&publisher.type_hash)),
+        type_name,
+        type_hash: publisher.type_hash.clone(),
+        transient_local: publisher.qos.transient_local,
+        publishers: count,
+    }
+}
+
 /// 一个到 router 的连接. 克隆共享同一连接.
 #[derive(Clone)]
 pub struct Session {
@@ -41,6 +55,7 @@ pub struct Session {
 struct Inner {
     /// 首次用到时建, 快照共用
     tf: Arc<OnceCell<TfBuffer>>,
+    caches: Arc<Caches>,
     transport: Transport,
     /// 整份替换: 追加目录不影响已建的端点与订阅, 它们各留一份建立时的
     registry: RwLock<Arc<Registry>>,
@@ -54,7 +69,8 @@ impl Session {
         let transport = Transport::open(endpoint.clone(), domain)
             .await
             .map_err(|source| Error::Connect { router: endpoint, source })?;
-        let inner = Inner { tf: Arc::default(), transport, registry: RwLock::new(Arc::new(registry)) };
+        let registry = RwLock::new(Arc::new(registry));
+        let inner = Inner { tf: Arc::default(), caches: Arc::default(), transport, registry };
         Ok(Session { inner: Arc::new(inner) })
     }
 
@@ -64,6 +80,10 @@ impl Session {
 
     pub(crate) fn tf_cell(&self) -> &OnceCell<TfBuffer> {
         &self.inner.tf
+    }
+
+    pub(crate) fn caches(&self) -> &Caches {
+        &self.inner.caches
     }
 
     /// 当前的注册表.
@@ -88,6 +108,7 @@ impl Session {
     pub fn snapshot(&self) -> Session {
         let inner = Inner {
             tf: self.inner.tf.clone(),
+            caches: self.inner.caches.clone(),
             transport: self.inner.transport.clone(),
             registry: RwLock::new(self.registry()),
         };
@@ -110,18 +131,7 @@ impl Session {
         // 代表发布端是 transient_local 的话题也标静态
         let mut out: Vec<_> = transport::by_topic(self.inner.transport.publishers())
             .into_values()
-            .map(|(publisher, count)| {
-                let type_name = publisher.ros_type();
-                let info = TopicInfo {
-                    name: publisher.topic.clone(),
-                    decodability: registry.check(&type_name, Some(&publisher.type_hash)),
-                    type_name,
-                    type_hash: publisher.type_hash.clone(),
-                    transient_local: publisher.qos.transient_local,
-                    publishers: count,
-                };
-                (info, publisher)
-            })
+            .map(|(publisher, count)| (topic_info(&registry, &publisher, count), publisher))
             .collect();
         out.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         out

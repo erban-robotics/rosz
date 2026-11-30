@@ -231,12 +231,16 @@ impl Registry {
         })
     }
 
+    /// 首字段是否为 `std_msgs/Header`; 没有此类型为 false.
+    pub fn has_header(&self, name: &str) -> bool {
+        let Some(first) = self.get(name).and_then(|def| def.fields.first()) else { return false };
+        first.ty.base == BaseType::Message("std_msgs/msg/Header".into()) && first.ty.array == msg::Array::Single
+    }
+
     /// 首字段为 `std_msgs/Header` 时只解其 stamp, 返回纳秒; 否则为 None.
     pub fn header_stamp(&self, name: &str, payload: &[u8]) -> Option<i64> {
-        let first = &self.get(name)?.fields.first()?.ty;
-        let is_header = first.base == BaseType::Message("std_msgs/msg/Header".into()) && first.array == msg::Array::Single;
         // Header 首字段 stamp: int32 sec + uint32 nanosec, 紧跟封装头, 不需对齐
-        let bytes = payload.get(..12).filter(|_| is_header)?;
+        let bytes = payload.get(..12).filter(|_| self.has_header(name))?;
         let little = bytes[1] == 1;
         let word = |b: &[u8]| {
             let a = b.try_into().unwrap();
