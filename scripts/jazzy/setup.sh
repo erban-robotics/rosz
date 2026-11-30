@@ -9,7 +9,9 @@ port=${ROSZ_JAZZY_PORT:-7447}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 # apt 源换成 2026-10-05 的 ROS 快照: 其中 rmw_zenoh_cpp 为 0.2.11 (现行源已是更高版本)
 snapshot=http://snapshots.ros.org/jazzy/2026-10-05/ubuntu
-docker run -d --rm --name "$name" --network host -v "$repo:/rosz:ro" ros:jazzy-ros-base sleep infinity >/dev/null
+# 镜像 (2026-11-12 构建) 按摘要钉住: jazzy-ros-base 标签会移动, 本地与 CI 会拿到不同的镜像, 与下面的 apt 快照也会越差越远
+image=ros:jazzy-ros-base@sha256:00b8d47a6e6384a2834e3d01fa87ae767876543baa574f2d64a75c04ea33c698
+docker run -d --rm --name "$name" --network host -v "$repo:/rosz:ro" "$image" sleep infinity >/dev/null
 docker exec "$name" bash -euc "
 rm -f /etc/apt/sources.list.d/ros2.sources
 echo 'deb [trusted=yes] $snapshot noble main' > /etc/apt/sources.list.d/ros-snapshot.list
