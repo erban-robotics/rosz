@@ -5,14 +5,19 @@
 
 import json
 import os
+import signal
 import subprocess
 import time
+from contextlib import contextmanager
 
 import pytest
-from test_action_client import MSG_DIR
+from test_action_client import MSG_DIR, REFUSES_CANCEL, REJECTED, SLOW_ACCEPT, UNTIL_CANCELED, Server
 from test_service import rclpy_server
 
 import rosz
+from rosz import GoalStatus
+
+UNCONFIRMED = "取消没有确认, goal 可能仍在执行"
 
 
 @pytest.fixture(scope="module")
@@ -133,3 +138,110 @@ def test_call_exit_codes_tell_usage_errors_from_failures(rz):
     assert ("字段 date" in messages[4], "合法字段: data" in messages[4], "--type" in messages[7]) == (True, True, True)
     assert (errors[6][1]["candidates"], errors[7][1]["candidates"][0]) == ([set_bool, "std_srvs/srv/Trigger"], "/rosz/cli_slow")
     assert (bad_timeout, chosen, terminal.returncode, "没有给 JSON" in terminal.stdout) == (2, 0, 2, True)
+
+
+# ---------------- send-goal ----------------
+
+
+@contextmanager
+def sending(server, order, *args):
+    """发出 goal 后的 rosz send-goal 进程."""
+    command = [os.environ["ROSZ_BIN"], "--msg-dir", MSG_DIR, "send-goal", server.name, json.dumps({"order": order}), *args]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        assert "已发出" in process.stderr.readline()
+        yield process
+    finally:
+        process.kill()
+
+
+def finish(process):
+    """退出码, stdout 最后一行的 JSON, 它之前是否都是 feedback, 余下的 stderr, 到退出用了多少秒."""
+    started = time.monotonic()
+    stdout, stderr = process.communicate(timeout=30)
+    elapsed = time.monotonic() - started
+    *feedback, last = [json.loads(line) for line in stdout.splitlines()]
+    return process.returncode, last, all(list(line) == ["feedback"] for line in feedback), stderr, elapsed
+
+
+@pytest.mark.parametrize("kind", ["rclpy", "rosz"])
+def test_send_goal_prints_feedback_then_result(kind):
+    with Server(kind, f"/{kind}/cli_goal") as server:
+        completed = cli("send-goal", server.name, stdin='{"order": 5}')
+        # 缺的字段为零值
+        zero = cli("send-goal", server.name, "{}")
+        rejected = cli("send-goal", server.name, json.dumps({"order": REJECTED}))
+        bad_goal = cli("send-goal", server.name, '{"order": 1.5}')
+    sequences = [[0, 1, 1], [0, 1, 1, 2], [0, 1, 1, 2, 3]]
+    result = {"status": "SUCCEEDED", "result": {"sequence": sequences[-1]}}
+    assert completed[:2] == (0, [*({"feedback": {"sequence": sequence}} for sequence in sequences), result])
+    assert zero[:2] == (0, [{"status": "SUCCEEDED", "result": {"sequence": [0, 1]}}])
+    assert (rejected[0], rejected[1][0]["error"]["kind"], UNCONFIRMED in rejected[2]) == (1, "goal_rejected", False)
+    assert (bad_goal[0], "字段 order" in bad_goal[1][0]["error"]["message"]) == (2, True)
+
+
+@pytest.mark.parametrize("kind", ["rclpy", "rosz"])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def test_signal_cancels_executing_goal(kind, signum):
+    with Server(kind, f"/{kind}/cli_signal") as server, sending(server, UNTIL_CANCELED) as process:
+        # 管道里也立即收到
+        assert json.loads(process.stdout.readline()) == {"feedback": {"sequence": [UNTIL_CANCELED]}}
+        # 紧接着重复的一个 (包装程序常转发) 不算第二次
+        process.send_signal(signum)
+        time.sleep(0.05)
+        process.send_signal(signum)
+        code, last, is_feedback_first, stderr, elapsed = finish(process)
+        event = server.next_event()
+    assert event == [UNTIL_CANCELED, GoalStatus.CANCELED]
+    assert (code, last, is_feedback_first) == (1, {"status": "CANCELED", "result": {"sequence": [UNTIL_CANCELED]}}, True)
+    assert (signum.name in stderr, "server 已接受" in stderr, UNCONFIRMED in stderr, elapsed < 5) == (True, True, False, True)
+
+
+@pytest.mark.parametrize("kind", ["rclpy", "rosz"])
+def test_interrupt_before_acceptance_cancels_goal_accepted_later(kind):
+    with Server(kind, f"/{kind}/cli_slow_accept") as server, sending(server, SLOW_ACCEPT) as process:
+        time.sleep(0.5)
+        process.send_signal(signal.SIGINT)
+        code, last, _, stderr, _ = finish(process)
+        event = server.next_event()
+    assert event == [SLOW_ACCEPT, GoalStatus.CANCELED]
+    assert (code, last["status"], UNCONFIRMED in stderr) == (1, "CANCELED", False)
+
+
+def test_refused_cancel_is_reported():
+    with Server("rclpy", "/rclpy/cli_refuse") as server, sending(server, REFUSES_CANCEL) as process:
+        time.sleep(1)
+        process.send_signal(signal.SIGINT)
+        code, last, _, stderr, _ = finish(process)
+    assert (code, last["error"]["kind"]) == (1, "interrupted")
+    assert ("server 拒绝取消" in stderr, UNCONFIRMED in stderr) == (True, True)
+
+
+def test_timeout_cancels_goal():
+    with Server("rosz", "/rosz/cli_timeout") as server, sending(server, UNTIL_CANCELED, "--timeout", "1") as process:
+        code, last, _, stderr, _ = finish(process)
+        event = server.next_event()
+    assert event == [UNTIL_CANCELED, GoalStatus.CANCELED]
+    assert (code, last["status"], "1 s 内没有结束" in stderr, UNCONFIRMED in stderr) == (1, "CANCELED", True, False)
+
+
+@pytest.mark.parametrize(("signal_count", "limit_sec"), [(1, 12), (2, 3)])
+def test_unanswered_cancel_exits_in_limited_time(signal_count, limit_sec):
+    with Server("rosz", "/rosz/cli_stuck") as server, sending(server, UNTIL_CANCELED) as process:
+        process.stdout.readline()
+        server.signal("STOP")
+        for _ in range(signal_count):
+            process.send_signal(signal.SIGINT)
+            time.sleep(1)
+        started = time.monotonic()
+        _, stderr = process.communicate(timeout=30)
+        elapsed = time.monotonic() - started
+    assert (process.returncode, UNCONFIRMED in stderr, elapsed < limit_sec) == (1, True, True)
+
+
+def test_lost_server_is_reported():
+    with Server("rosz", "/rosz/cli_lost") as server, sending(server, UNTIL_CANCELED) as process:
+        process.stdout.readline()
+        server.kill()
+        code, last, _, stderr, _ = finish(process)
+    assert (code, last["error"]["kind"], UNCONFIRMED in stderr) == (1, "server_lost", True)

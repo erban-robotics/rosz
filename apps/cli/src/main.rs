@@ -1,9 +1,10 @@
-//! `rosz`: 不装 ROS 查看与采集 ROS 2 话题, 调服务. 终端里为人读格式, 管道或 `--json` 时为结构固定的 JSON.
+//! `rosz`: 不装 ROS 查看与采集 ROS 2 话题, 调服务与 action. 终端里为人读格式, 管道或 `--json` 时为结构固定的 JSON.
 
 mod call;
 mod collect;
 mod format;
 mod request;
+mod send_goal;
 mod snapshot;
 mod stats;
 mod topics;
@@ -18,7 +19,14 @@ use rosz_access::{CallError, Error, Registry, Session};
 use serde_json::json;
 
 #[derive(Parser)]
-#[command(name = "rosz", version, about = "不装 ROS 查看 ROS 2 (rmw_zenoh) 话题")]
+#[command(
+    name = "rosz",
+    version,
+    about = "不装 ROS 查看 ROS 2 (rmw_zenoh) 话题, 调服务与 action",
+    after_help = "只读: topics, echo, snapshot, stats, collect, view.\n\
+        会写: call, send-goal. 机器人可能因此动起来, 没有确认步骤, 能不能执行由 server 把关.\n\
+        退出码: 0 成功; 1 失败; 2 用法错 (参数或 JSON 有错, 请求或 goal 不合定义, 没有类型的定义等), 什么都没发."
+)]
 struct Cli {
     /// Zenoh router 地址, 如 tcp/192.168.1.10:7447 (未给时取环境变量 ROSZ_ROUTER)
     #[arg(long, global = true)]
@@ -99,6 +107,22 @@ enum Command {
         #[command(flatten)]
         target: request::Target,
         /// 从发出到收到应答的最长秒数, 最大 600, 更大按 600
+        #[arg(long, default_value = "60", value_parser = request::parse_timeout)]
+        timeout: Duration,
+    },
+    /// [会写] 发 goal 并等到它结束, 逐行打印 feedback, 最后一行为终态与结果 (都是 JSON). 机器人可能因此动起来
+    ///
+    /// 只有终态为 SUCCEEDED, 且没有超时或被打断时, 退出码才为 0.
+    ///
+    /// Ctrl-C (SIGINT), SIGTERM, SIGHUP (断开终端, nohup 也挡不住) 与超时都先取消 goal, 再等它结束, 总共最多 8 秒,
+    /// 所以总用时可能比 --timeout 多约 10 秒. server 接受取消不等于 goal 已停下, 收到终态才算. 确认不了时 stderr 写明
+    /// "取消没有确认, goal 可能仍在执行". 再发一次信号 (0.3 秒内重复的不算) 就不等了, 立即退出.
+    ///
+    /// 被 SIGKILL 等直接杀死, 崩溃或断网时不会取消, Ctrl-Z 只挂起本进程, goal 都照常执行.
+    SendGoal {
+        #[command(flatten)]
+        target: request::Target,
+        /// 从发出到 goal 结束的最长秒数, 超时就取消
         #[arg(long, default_value = "60", value_parser = request::parse_timeout)]
         timeout: Duration,
     },
@@ -210,7 +234,7 @@ async fn main() -> ExitCode {
 async fn run(mut cli: Cli, output: Output) -> Result<ExitCode, Failure> {
     // 请求有错时不必连 router
     let request = match &mut cli.command {
-        Command::Call { target, .. } => request::read(target.request.take())?,
+        Command::Call { target, .. } | Command::SendGoal { target, .. } => request::read(target.request.take())?,
         _ => serde_json::Value::Null,
     };
     let mut registry = Registry::builtin();
@@ -235,6 +259,7 @@ async fn run(mut cli: Cli, output: Output) -> Result<ExitCode, Failure> {
             collect::run(&session, output, args).await
         }
         Command::Call { target, timeout } => call::run(&session, &target, &request, timeout).await,
+        Command::SendGoal { target, timeout } => send_goal::run(&session, &target, &request, timeout).await,
         Command::View { port, no_open } => rosz_view::run(session, rosz_view::Options { port, open: !no_open })
             .await
             .map(|()| ExitCode::SUCCESS)

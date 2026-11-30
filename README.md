@@ -28,7 +28,7 @@ rosz 不关 SHM, 遇到时告警并说明原因: router 开着 admin space 时�
 
 ## 命令行
 
-终端里为人读格式; stdout 是管道或加 `--json` 时为结构固定的 JSON. 出错时非零退出码, JSON 模式下输出 `{"error": {"kind", "message", "candidates"}}`, 话题写错附最相近的候选.
+终端里为人读格式; stdout 是管道或加 `--json` 时为结构固定的 JSON. 出错时退出码为 1, 命令行给的东西有错 (参数不对, 没给 router, 没有类型的定义等) 时为 2; JSON 模式下在 stdout 输出 `{"error": {"kind", "message", "candidates"}}`, 话题写错附最相近的候选.
 
 ```bash
 export ROSZ_ROUTER=tcp/192.168.1.10:7447
@@ -36,11 +36,31 @@ rosz topics                         # 名称, 类型, 约 1 秒实测频率, 能
 rosz echo /joint_states -n 1        # 大数组只显长度与开头; JSON 里 uint8[] 为 {"length", "head"}
 rosz snapshot --out shots           # 默认全部图像话题, 每话题一条落文件, 输出清单
 rosz stats /joint_states --seconds 3
+rosz call /enable '{"data": true}'  # 调服务 (会写)
+rosz send-goal /manip/action/exec_preset '{"preset_name": "home"}' --timeout 30   # 发 goal (会写)
 ```
+
+| | 子命令 |
+|---|---|
+| 只读 | `topics`, `echo`, `snapshot`, `stats`, [`collect`](#采集-mcap), [`view`](#查看器) |
+| 会写 | `call`, `send-goal`: 机器人可能因此动起来. 没有确认步骤, 也没有写开关, 能不能执行由 server 把关 |
 
 `snapshot` 落文件: 彩色为 JPEG (压缩图原样, 原始图编码), 深度为 16 位 PNG (毫米) 加伪彩色预览 PNG, 其他消息为 JSON; 清单 (`manifest.json`, 同时打印) 含每个文件路径, 接收时间, 采样时间及二者相对快照时刻的偏差 (毫秒).
 
-`--msg-dir <目录>` 可追加 `.msg` (目录内为 `<包>/msg/<类型>.msg`).
+`--msg-dir <目录>` 可追加 `.msg`, `.srv` 与 `.action` (目录内为 `<包>/msg/<类型>.msg` 等).
+
+### 调服务与 action
+
+`rosz call <服务名> ['<JSON>']` 与 `rosz send-goal <action 名> ['<JSON>']`, 不给 JSON 则从 stdin 读到 EOF.
+
+- 类型取自在线的 server, 也可用 `--type` 指定 (如 `std_srvs/srv/SetBool`, `test_msgs/action/Fibonacci`), 给了就以它为准. 没有在线的 server 时报错; 同名的 server 有几种类型时也报错并列出, 要用 `--type` 选. 本地须有该类型的定义, 且 hash 与 server 的一致.
+- JSON 里缺的字段填零值, 嵌套消息与数组里的每个消息也是. 数组本身不补元素, 定长数组给了就要给全. 多出的字段报错并列出合法字段, 其余校验同发布. 不收 `null`. 整数与浮点数不丢精度. 参数与 stdin 都没有内容 (或 stdin 是终端) 时报错, 不当作零值, 免得漏写参数触发动作; 全取零值写 `'{}'`.
+- stdout 只有 JSON, 一行一个, 终端里也是, 提示与告警写 stderr. 字段全部输出, 数组不缩略, NaN 与无穷为 `null`. `call` 输出应答. `send-goal` 逐行输出 `{"feedback": {...}}` (打印跟不上时丢最旧的), 最后一行为 `{"status": "SUCCEEDED", "result": {...}}`. 失败时最后一行为上述 `{"error": ...}`, 但不加 `--json` 时终端里改为 stderr 上的一行文字.
+- 退出码: 0 成功, `send-goal` 还须终态为 SUCCEEDED 且没有超时或被打断 (取消后照常完成的也是 1); 1 调用失败或 goal 没有成功 (拒绝, 超时, server 下线, 终态为 CANCELED, ABORTED 或 UNKNOWN); 2 用法错, 包括请求或 goal 不合定义, 没有类型的定义, 有几种类型, 这些都在发出之前发现.
+- `--timeout` 默认 60 s, 从发出算起. `call` 最长 600 s, 超时或 Ctrl-C 后只是不再等, 请求照常处理. `send-goal` 的算到 goal 结束.
+- `send-goal` 超时, 或收到 Ctrl-C (SIGINT), SIGTERM, SIGHUP (断开终端, `nohup` 也挡不住) 时先取消, 还没应答接受与否时也一样, 再等 goal 结束, 总共最多 8 s, 所以总用时可能比 `--timeout` 多约 10 s. server 的取消应答写在 stderr. 接受了取消不等于已停下, 收到终态才算. server 没能取消 (如拒绝) 就不再等. 确认不了 goal 已停下时, stderr 写明 "取消没有确认, goal 可能仍在执行", server 下线与终态为 UNKNOWN 时也是.
+- 再来一个信号就立即退出, 不再等, 也没有最后一行 JSON, 没有确认停下时同样写明上面那句. 距第一个 0.3 s 以内的不算, 因为包装程序 (如 `uv run`) 会把 Ctrl-C 再转发一次. 超时后的第一个信号不算数, 要两个才立即退出.
+- 被 SIGKILL 等直接杀死, 崩溃或断网时不会取消, Ctrl-Z 只挂起 rosz, goal 都照常执行. 进程没了就必须停下的, 要由 server 一侧保证.
 
 ## 查看器
 
@@ -366,7 +386,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; 回调在自有线程里跑; tokio 运行时要一直开着. 指定节点名用 `Session::open_as(节点名, router, domain, Registry::builtin())`, 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`.
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; `client.start_goal(goal, 回调)?` 不等接受应答就给出句柄, 不会自动取消, 配合 `handle.cancel_until_settled().await` (取消到有结论) 与 `result` 可以在任何时候取消并确认停下; 回调在自有线程里跑; tokio 运行时要一直开着. 指定节点名用 `Session::open_as(节点名, router, domain, Registry::builtin())`, 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`. 在线的服务与 action 及其类型用 `session.services()` 与 `session.actions()`.
 
 TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
 
