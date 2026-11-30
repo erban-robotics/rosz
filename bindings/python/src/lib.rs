@@ -50,13 +50,13 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
 #[pyfunction]
 #[pyo3(signature = (router=None, domain=None, msg_dirs=None))]
 fn connect(py: Python<'_>, router: Option<String>, domain: Option<u32>, msg_dirs: Option<Vec<String>>) -> PyResult<Session> {
+    callback::start_warning_thread(py)?;
     let mut registry = Registry::builtin();
     for dir in msg_dirs.unwrap_or_default() {
         registry.add_dir(&dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
     }
-    let session =
-        detach(py, || RUNTIME.block_on(rosz_access::Session::open(router.as_deref(), domain, registry)))?
-            .map_err(|e| to_py_err(py, e))?;
+    let session = detach(py, || RUNTIME.block_on(rosz_access::Session::open(router.as_deref(), domain, registry)))?
+        .map_err(|e| to_py_err(py, e))?;
     Ok(Session { inner: session })
 }
 
@@ -69,6 +69,7 @@ static SHARED: Mutex<Option<rosz_access::Session>> = Mutex::new(None);
 fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
     static OBJECT: PyOnceLock<Py<Session>> = PyOnceLock::new();
     OBJECT.get_or_try_init(py, || {
+        callback::start_warning_thread(py)?;
         // 先释放 GIL 再等锁: 别的线程可能正持锁连接
         let open = || -> Result<rosz_access::Session, Error> {
             let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);

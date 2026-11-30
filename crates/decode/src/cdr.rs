@@ -21,6 +21,11 @@ pub enum DecodeError {
     NoHeader,
     #[error("不支持的封装 {0:#04x} {1:#04x}")]
     Encapsulation(u8, u8),
+    /// 只由 rosz-access 判定: 要看本机的共享内存段, 本 crate 只管字节
+    #[error(
+        "载荷是共享内存 (SHM) 描述符而不是数据: router 与本端的 zenoh SHM 握手不兼容 (zenoh#2883, router 为 zenoh 1.10.0 / 1.10.1, 如 rmw_zenoh_cpp 0.2.13 的 rmw_zenohd). 换用其他版本的 router (如 zenohd 1.7.2), 或在 router 配置里关 SHM (transport/shared_memory/enabled: false)"
+    )]
+    ShmDescriptor,
     #[error("字段 {field}: 偏移 {offset} 处需要 {need} 字节, 只剩 {left}")]
     OutOfBounds { field: String, offset: usize, need: usize, left: usize },
     #[error("字段 {field}: 字符串不是合法 UTF-8")]

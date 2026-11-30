@@ -33,8 +33,7 @@ pub(crate) fn start(
     };
     let options = CollectOptions { compression, chunk_size: chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE) };
     let names: Vec<&str> = topics.iter().map(String::as_str).collect();
-    let collector =
-        detach(py, || RUNTIME.block_on(session.collect(&path, &names, options)))?.map_err(collect_error)?;
+    let collector = detach(py, || RUNTIME.block_on(session.collect(&path, &names, options)))?.map_err(collect_error)?;
     Ok(Collector { inner: Mutex::new(Some(collector)), last: Mutex::new(None) })
 }
 

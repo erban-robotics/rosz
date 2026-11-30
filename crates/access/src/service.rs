@@ -31,7 +31,7 @@ use crate::call::{CallError, Servers};
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::session::Session;
 use crate::transport::{self, Transport};
-use crate::{Error, Registry, Value};
+use crate::{Error, Registry, Value, shm};
 
 /// `call` 最多等这么久, 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s).
 pub const CALL_TIMEOUT_MAX: Duration = Duration::from_secs(600);
@@ -335,7 +335,10 @@ impl Worker {
     /// 请求 payload -> 应答 CDR.
     fn respond(&self, payload: &[u8]) -> Result<Vec<u8>, Failure> {
         let request = self.registry.decode(&self.srv.request, payload).map(Value::into_owned);
-        let request = request.map_err(|e| self.failed(FailureKind::BadRequest, e))?;
+        let request = request.map_err(|e| {
+            let e = shm::explain(e, payload, &self.service);
+            self.failed(FailureKind::BadRequest, e)
+        })?;
         let zero = self.registry.zero_value(&self.srv.response).unwrap_or(Value::Message(Vec::new()));
         let response = catch_unwind(AssertUnwindSafe(|| (self.handler)(request, zero)))
             .unwrap_or_else(|panic| Err(panic_error(panic.as_ref())))
@@ -424,6 +427,7 @@ impl Client {
             () = servers.lost() => return Err(CallError::ServerLost(name()).into()),
             () = tokio::time::sleep(timeout) => return Err(CallError::Timeout { name: name(), timeout }.into()),
         };
-        Ok(inner.registry.decode(&inner.srv.response, &payload)?.into_owned())
+        let response = inner.registry.decode(&inner.srv.response, &payload);
+        Ok(response.map_err(|e| shm::explain(e, &payload, &inner.service))?.into_owned())
     }
 }

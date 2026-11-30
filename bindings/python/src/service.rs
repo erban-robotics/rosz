@@ -99,8 +99,7 @@ fn call_python(
     function: Arc<Py<PyAny>>,
     arguments: impl FnOnce(Python<'_>) -> PyResult<Py<PyTuple>> + Send + 'static,
 ) -> Result<Value<'static>, BoxError> {
-    let outcome =
-        threads.call(move |py| Ok((function.clone_ref(py), arguments(py)?)), |returned| to_value(&returned?));
+    let outcome = threads.call(move |py| Ok((function.clone_ref(py), arguments(py)?)), |returned| to_value(&returned?));
     Ok(outcome.ok_or("进程正在退出")??)
 }
 

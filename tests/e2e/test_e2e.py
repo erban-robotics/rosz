@@ -1,4 +1,4 @@
-"""互通测试: 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.11) 发布, 本机无 ROS 环境用 rosz wheel 与 CLI 接收.
+"""互通测试: 一次性 jazzy 容器 (rmw_zenoh_cpp 0.2.13) 发布, 本机无 ROS 环境用 rosz wheel 与 CLI 接收.
 
 由 scripts/jazzy/e2e.sh 运行; 需环境变量 ROSZ_ROUTER, ROSZ_BIN (CLI), ROSZ_E2E_REF (发布端写的参照目录).
 发布内容见 scripts/jazzy/publish.py.

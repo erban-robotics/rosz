@@ -19,7 +19,7 @@ use hiroz::queue::BoundedQueue;
 use hiroz_protocol::qos as wire_qos;
 use zenoh::sample::Sample;
 
-use crate::{Registry, now_ns};
+use crate::{Registry, now_ns, shm};
 
 /// 本进程在 ROS 图里的节点名
 pub(crate) const NODE_NAME: &str = "rosz";
@@ -180,6 +180,7 @@ impl Transport {
         config.insert_json5("scouting/multicast/enabled", "false")?;
         let context = ZContextBuilder::default().with_domain_id(domain as usize).with_zenoh_config(config).build()?;
         let node = context.create_node(NODE_NAME).without_parameters().build()?;
+        shm::check_router(node.session());
         Ok(Transport { inner: Arc::new(Inner { node, _context: context }) })
     }
 
@@ -250,11 +251,12 @@ impl Transport {
             .node
             .create_sub_impl::<RawBytes>(&publisher.topic, Some(publisher.type_info()))
             .with_qos(qos.to_hiroz())
-            // rmw_zenoh_cpp 0.2.11 不认 CPU buffer group: 不入组, token 与线上一致
+            // rmw_zenoh_cpp 0.2.13 不认 CPU buffer group: 不入组, token 与线上一致
             .with_buffer_group(hiroz::BufferGroup::Off);
+        let topic = publisher.topic.clone();
         blocking(move || {
             let queue: Arc<OnceLock<Arc<BoundedQueue<Sample>>>> = Arc::default();
-            let drain = Arc::new(Drain { queue: queue.clone(), on_sample, order: Mutex::new(()) });
+            let drain = Arc::new(Drain { queue: queue.clone(), topic, on_sample, order: Mutex::new(()) });
             let notify = {
                 let drain = drain.clone();
                 move || drain.run()
@@ -274,6 +276,7 @@ impl Transport {
 /// 把 hiroz 订阅队列里已到的 Sample 依次交给回调.
 struct Drain<F> {
     queue: Arc<OnceLock<Arc<BoundedQueue<Sample>>>>,
+    topic: String,
     on_sample: F,
     /// 多个 zenoh 线程同时通知时保持出队顺序即回调顺序
     order: Mutex<()>,
@@ -284,14 +287,19 @@ impl<F: Fn(RawSample)> Drain<F> {
         let Some(queue) = self.queue.get() else { return };
         let _order = self.order.lock().unwrap_or_else(|e| e.into_inner());
         while let Some(sample) = queue.try_recv() {
+            // 先取时刻: 不把拷载荷的耗时算进去
+            let receive_time_ns = now_ns();
+            let payload = sample.payload().to_bytes().into_owned();
+            // 采集与查看器不解码, 所以在收到时就查
+            shm::check_payload(&payload, &self.topic);
             (self.on_sample)(RawSample {
-                receive_time_ns: now_ns(),
+                receive_time_ns,
                 attachment: sample.attachment().and_then(|a| Attachment::try_from(a).ok()).map(|a| SampleAttachment {
                     sequence: a.sequence_number,
                     source_time_ns: a.source_timestamp,
                     gid: a.source_gid,
                 }),
-                payload: sample.payload().to_bytes().into_owned(),
+                payload,
             });
         }
     }

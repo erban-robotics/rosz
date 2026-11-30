@@ -10,6 +10,10 @@ def start(name, count, calls):
         threading.Thread(target=_run, args=(calls,), name=f"{name}-{index}", daemon=True).start()
 
 
+def log_warning(text):
+    logging.getLogger("rosz").warning("%s", text)
+
+
 def log_error(text, error):
     logging.getLogger("rosz").error("%s: %s", text, error, exc_info=error)
 

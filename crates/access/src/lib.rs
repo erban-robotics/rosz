@@ -10,21 +10,23 @@ mod failure;
 mod publish;
 mod service;
 mod session;
+mod shm;
 mod transport;
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
 pub use call::CallError;
 pub use collect::{
     CollectError, CollectOptions, CollectStats, Collector, Compression, DEFAULT_CHUNK_SIZE, LatencyStats, TopicStats,
 };
-pub use publish::{Publisher, QosProfile};
 pub use failure::{BoxError, Failure, FailureHook, FailureKind, FailureOptions, FailureReporter};
-pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
+pub use publish::{Publisher, QosProfile};
+pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
 pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value};
+pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
 pub use session::{Session, Subscription, connect, resolve_router};
+pub use shm::set_warning_hook;
 use thiserror::Error;
 use transport::RawSample;
 
@@ -127,7 +129,8 @@ impl Message {
         if let Some(reason) = self.decodability.reason() {
             return Err(MessageError::NotDecodable(reason));
         }
-        Ok(self.registry.decode(&self.type_name, &self.payload)?)
+        let decoded = self.registry.decode(&self.type_name, &self.payload);
+        Ok(decoded.map_err(|e| shm::explain(e, &self.payload, &self.topic))?)
     }
 
     /// 图像消息是彩色还是深度; 非图像消息或解不了为 None.

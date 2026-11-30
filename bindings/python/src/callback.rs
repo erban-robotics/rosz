@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError, mpsc};
+use std::sync::{Mutex, OnceLock, PoisonError, mpsc};
 
 use pyo3::ffi::c_str;
 use pyo3::prelude::*;
@@ -26,13 +26,30 @@ thread_local! {
 }
 
 fn module(py: Python<'_>) -> PyResult<&Bound<'_, PyModule>> {
-    let load = || PyModule::from_code(py, SOURCE, c_str!("rosz/callback.py"), c_str!("rosz._callback")).map(Bound::unbind);
+    let load =
+        || PyModule::from_code(py, SOURCE, c_str!("rosz/callback.py"), c_str!("rosz._callback")).map(Bound::unbind);
     MODULE.get_or_try_init(py, load).map(|module| module.bind(py))
 }
 
 /// `callback.py` 的 `log_error(text, error)`: 记到 logger "rosz", 带 traceback.
 pub(crate) fn log_error_function(py: Python<'_>) -> PyResult<Py<PyAny>> {
     Ok(module(py)?.getattr("log_error")?.unbind())
+}
+
+/// 起一个回调线程, 把 rosz 的诊断告警记到 logger "rosz"; 已起过则不做. 建会话前调: 告警都来自会话.
+pub(crate) fn start_warning_thread(py: Python<'_>) -> PyResult<()> {
+    static THREAD: OnceLock<CallbackThreads> = OnceLock::new();
+    if THREAD.get().is_none() {
+        let _ = THREAD.set(CallbackThreads::start(py, "rosz-warning", 1)?);
+        rosz_access::set_warning_hook(|text| {
+            let text = text.to_owned();
+            let log = move |py: Python<'_>| {
+                Ok((module(py)?.getattr("log_warning")?.unbind(), (text,).into_pyobject(py)?.unbind()))
+            };
+            THREAD.get().and_then(|thread| thread.call(log, |_| ()));
+        });
+    }
+    Ok(())
 }
 
 /// 要调的函数与位置参数.
