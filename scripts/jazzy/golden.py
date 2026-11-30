@@ -123,7 +123,8 @@ def rosidl_hashes():
         names = [name] + [name + s for s in ("_Request", "_Response", "_Event")] if "/srv/" in name else [name]
         for n in names:
             hashes[n] = next(h["hash_string"] for h in data["type_hashes"] if h["type_name"] == n)
-    return dict(sorted(hashes.items()))
+    # 依赖带进来而 rosz 没有的包 (如 nav2_msgs 的 action 才用到的 geographic_msgs) 不收
+    return {name: hash_string for name, hash_string in sorted(hashes.items()) if glob.glob(f"/rosz/messages/*/{name.split('/')[0]}")}
 
 
 def main(out_dir):
