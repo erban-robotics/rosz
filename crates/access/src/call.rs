@@ -24,6 +24,12 @@ pub enum CallError {
     /// 已发出, 服务端在应答前下线, 或放弃了请求 (不应答即结束): 结果未知
     #[error("{0} 的服务端在应答前下线, 请求已发出, 结果未知")]
     ServerLost(String),
+    /// action server 不接受 goal (忙, 或 accept 不同意; 协议里没有原因): goal 没有执行
+    #[error("{0} 拒绝了 goal, 没有执行")]
+    GoalRejected(String),
+    /// 时限内没有等到 goal 的接受应答或结果. 已请求取消, `cancel` 为其结论; goal 可能仍在执行或还没停下
+    #[error("{name} 在 {} s 内没有给出 goal 的接受应答或结果, 已请求取消: {cancel}", .timeout.as_secs_f64())]
+    GoalTimeout { name: String, timeout: Duration, cancel: String },
 }
 
 /// 某一时刻图里某服务的全部服务端 (名字, 类型名与类型 hash 都一致).

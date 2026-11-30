@@ -24,8 +24,8 @@ use tokio::runtime::Handle as Runtime;
 
 use super::goals::{Goals, Lookup, after};
 use super::{
-    ActionType, CancelCode, GoalId, GoalInfo, GoalStatus, STATUS_QOS, STATUS_TYPE, endpoint_name, goal_id, message,
-    time_value, uuid_value,
+    ActionType, CancelCode, GoalId, GoalInfo, GoalStatus, STATUS_QOS, STATUS_TYPE, endpoint_name, goal_id, inner_error,
+    message, time_value, uuid_value,
 };
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::publish::{Publisher, QosProfile};
@@ -668,15 +668,4 @@ impl Control {
 fn cancel_response(code: CancelCode, selected: Vec<GoalInfo>) -> Value<'static> {
     let selected = selected.into_iter().map(GoalInfo::to_value).collect();
     message([("return_code", Value::I64(code as i64)), ("goals_canceling", Value::List(selected))])
-}
-
-/// 编码错误的路径去掉外层字段 `outer`: 那一层是 rosz 包的, 使用方给的值从它之下起.
-fn inner_error(error: EncodeError, outer: &str) -> EncodeError {
-    match error {
-        EncodeError::Field { path, reason } => {
-            let inner = path.strip_prefix(outer).map(|rest| rest.trim_start_matches('.').to_owned());
-            EncodeError::Field { path: inner.unwrap_or(path), reason }
-        }
-        missing => missing,
-    }
 }
