@@ -48,11 +48,15 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
 - 图像: `CompressedImage` 的 JPEG / PNG 彩色, `16UC1; zstd` 与 `16UC1; compressedDepth` 深度 (伪彩色, 悬停显示该点毫米值); 原始 `Image` 的 `rgb8` `bgr8` `rgba8` `bgra8` `mono8` 彩色与 `16UC1` `mono16` `32FC1` 深度. 不支持的格式 (如 zstd_image_transport 的 `zstd`) 与空数据整路变灰, 面板上写明原因
 - 无定义的类型变灰, 消息树里只显示名称, 类型与原因
 - 3D: `TFMessage` (`/tf` `/tf_static` 等) 与 `PointCloud2` 话题点进 3D 面板 (没选过时默认全部 TF 话题). 面板为 rosz-ui 的 3D 场景 (与 ADP 回放同一套): 坐标系画成坐标轴, 名字与指向父坐标系的连线; 点云按其 frame 经 TF 树换算后画点 (有 `rgb` 字段时带色, 超过 20 万点等间隔抽取). 一切换算到 "基座标系" (默认最大那棵 TF 树的根, 可选); TF 取各边最新的一条, 不按点云时间戳插值. 只要 3D 面板开着就订阅全部 TF 话题 (点云换算要用). 视角只在打开或换了话题, 基座标系时取景一次, 数据更新不复位 ("重新取景" 可手动再取). 浏览器拿不到 WebGL 时只在 3D 面板内提示. 不显示机器人模型
+- 3D 还画下列话题 (点进 3D 面板), 也都按各自的 frame 换算, 用最新的 TF (不看 `frame_locked`):
+  - `OccupancyGrid`: 话题名含 `costmap` 的用代价地图配色 (空闲透明, 内切青, 致命品红, 半透明叠在地图上), 其余用地图配色. 选了它就一并订 `<话题>_updates` (`map_msgs/OccupancyGridUpdate`) 并合并, 不必另选; 两路相互乱序时按消息时间戳定先后. 边长超过 8192 格的不画
+  - `Path`, `PolygonStamped` (折线), `PoseStamped` (箭头), `PoseWithCovarianceStamped` (箭头加 xy 平面的 95% 置信椭圆, xy 协方差全 0 不画椭圆). 话题行尾的 "数值" 另把它加进消息树与曲线
+  - `MarkerArray` 的 SPHERE, LINE_STRIP, ARROW: 按 ns 与 id 累积, 支持 DELETE, DELETEALL 与 lifetime (按接收时刻算, 有新消息到才会走到期); 其余类型不画并标出个数
 - transient_local 话题 (如 `/tf_static`) 订阅时先取各发布端缓存的历史 (rmw_zenoh 的 AdvancedPublisher 缓存, 深度为发布端 QoS 的 history depth), 所以晚于发布打开查看器也看得到; 同一话题的发布端 durability 不一时, 有一个 transient_local 即按 transient_local 订阅. 从未发布过的 transient_local 话题 (如没有过目标的 action `_action/status`) 自然取不到
 
 后端与前端之间为 `foxglove.websocket.v1` 的子集 (见 `apps/view/src/protocol.rs`): 后端只转原始 CDR 不解码, 数据帧带后端 PC 时钟的接收时间, 前端以它为接收时刻; 解码与渲染在前端 (共享 UI 包 rosz-ui + rosz-wasm).
 
-背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像不挡在小消息前面.
+背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像不挡在小消息前面. `MarkerArray` 到前端后再排队限速解码 (`apps/view/web/src/paced.ts`), 至多占主线程约一半, 每路积压超过 0.3 秒丢最旧的, 计入同一提示.
 
 ## 采集 (MCAP)
 
@@ -209,6 +213,8 @@ docker rm -f rosz-jazzy
 bindings/wasm/build.sh && npm install && npm run build -w rosz-view-web && cargo build --release -p rosz-cli
 target/release/rosz view --router tcp/127.0.0.1:7447
 # 3D 面板: 容器里另起 scripts/jazzy/publish_3d.py (static_transform_publisher, 动态 /tf, 两路点云; 用法见其开头), 过一会儿再开查看器
+# 导航图层: 容器里另起 scripts/jazzy/publish_nav.py (地图, 只发增量的代价地图, 路径, 足迹, 位姿, 各种 Marker, 数千个 Marker 的轨迹; 用法见其开头)
+# 量帧率要用真实显卡: 无头浏览器默认用 CPU 软渲染 (SwiftShader), 数字不能当真
 # 改前端时: 一边 rosz view --no-open 起后端, 一边在 apps/view/web 里 npm run dev (WebSocket 经代理转到 7450)
 # 查看器前端直接用 packages/rosz-ui 的源码, 改 rosz-ui 即时生效
 ```

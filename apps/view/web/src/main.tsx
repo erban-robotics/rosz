@@ -1,10 +1,10 @@
 /**
  * rosz 查看器: 左侧常驻话题树 (按命名空间折叠), 右侧面板区 (rosz-ui 视图组装, 实时模式) 与其下的曲线区.
- * 点话题树里的图像话题即加进 (再点即移出) 图像面板, 多路并排; TF 与点云话题加进 3D 面板 (rosz-ui 的 3D 场景视图, 面板区右侧,
- * 有选中的才显示);
- * 点其余话题加进消息树面板, 能解的另在曲线区列出数值字段.
+ * 点话题树里的图像话题即加进 (再点即移出) 图像面板, 多路并排; 3D 能画的话题 (TF, 点云, 栅格, 路径, 位姿等) 加进
+ * 3D 面板 (rosz-ui 的 3D 场景视图, 面板区右侧, 有选中的才显示), 其中路径, 多边形与位姿可再点行尾的 "数值" 加进消息树面板;
+ * 点其余话题加进消息树面板. 消息树面板里能解的话题另在曲线区列出数值字段.
  * 面板要看哪些话题, 适配器就订阅哪些 (见 layout.ts, adapter.ts). Ctrl+K 按名或类型搜话题 (见 search.tsx).
- * 面板排布与曲线所选字段本机记住. 后端发送队列丢了小消息时顶上提示累计条数 (见 drops.ts).
+ * 面板排布与曲线所选字段本机记住. 处理不过来丢了小消息或 MarkerArray 时顶上提示累计条数 (见 drops.ts).
  */
 import { Component, type ReactNode, StrictMode, useEffect, useMemo, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -15,6 +15,7 @@ import {
   HintProvider,
   type Playback,
   Scene3dView,
+  sceneKindOf,
   useCatalog,
   useLivePlayback,
   ViewComposition,
@@ -46,7 +47,7 @@ function DropNotice({ viewer }: { viewer: Viewer }) {
   if (entries.length > DROP_TOPICS_SHOWN) listed.push(`另 ${entries.length - DROP_TOPICS_SHOWN} 路`)
   return (
     <p className="bg-surface-2 px-2 py-1 text-xs text-status-warning">
-      前端处理不过来, 后端已丢 (累计): {listed.join(', ')}
+      前端处理不过来, 已丢 (累计): {listed.join(', ')}
     </p>
   )
 }
@@ -80,7 +81,7 @@ function Workspace({ viewer }: { viewer: Viewer }) {
   }, [hasImage, dataSource])
   const sceneTopics = useSceneTopics(catalog)
   const sceneChannels = useMemo(
-    () => catalog.filter((channel) => channel.kind === 'spatial' && sceneTopics.includes(channel.name)),
+    () => catalog.filter((channel) => sceneKindOf(channel) !== null && sceneTopics.includes(channel.name)),
     [catalog, sceneTopics],
   )
   const selected = useMemo(() => [...bound.images, ...bound.messages, ...sceneTopics], [bound.images, bound.messages, sceneTopics])
@@ -89,7 +90,23 @@ function Workspace({ viewer }: { viewer: Viewer }) {
     [catalog, bound.messages],
   )
   // 点话题树与 Ctrl+K 选中同一处理
-  const pick = (channel: ChannelInfo) => (channel.kind === 'spatial' ? toggleSceneTopic(channel, sceneTopics) : toggleTopic(channel))
+  const pick = (channel: ChannelInfo) => (sceneKindOf(channel) !== null ? toggleSceneTopic(channel, sceneTopics) : toggleTopic(channel))
+  // 3D 能画而消息也小的 (路径, 多边形, 位姿): 点行加进 3D, 行尾按钮加进消息树与曲线看数值
+  const renderValueToggle = (channel: ChannelInfo) => {
+    if (channel.kind !== 'message' || sceneKindOf(channel) === null) return null
+    const isBound = bound.messages.includes(channel.name)
+    return (
+      <button
+        type="button"
+        aria-pressed={isBound}
+        aria-label={`在消息树看${channel.name}`}
+        className={`rounded-sm border px-1 text-[11px] ${isBound ? 'border-line-strong text-foreground' : 'border-line'}`}
+        onClick={() => toggleTopic(channel)}
+      >
+        数值
+      </button>
+    )
+  }
   return (
     <>
       <DropNotice viewer={viewer} />
@@ -97,7 +114,13 @@ function Workspace({ viewer }: { viewer: Viewer }) {
       <div className="flex min-h-0 flex-1 gap-2 p-2">
         <div className="flex w-80 shrink-0 flex-col gap-1">
           <p className="text-xs text-muted-foreground">点话题加进面板, 再点移出 · Ctrl+K 搜索</p>
-          <ChannelList state={dataSource.state} selected={selected} onSelect={pick} className="min-h-0 flex-1 overflow-auto" />
+          <ChannelList
+            state={dataSource.state}
+            selected={selected}
+            onSelect={pick}
+            renderAction={renderValueToggle}
+            className="min-h-0 flex-1 overflow-auto"
+          />
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <div className="flex min-h-0 flex-[3] gap-2">
