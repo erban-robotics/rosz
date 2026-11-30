@@ -6,19 +6,19 @@
 //!
 //! server: 请求在 zenoh 接收线程里只入队, handler 只在 server 自有工作线程跑 (默认 1 个). 每个请求必回应答, 带回请求序号;
 //! 不用 `reply_err` (rmw_zenoh 当作没有应答, rclpy client 一直等). 请求解不了, handler 出错或 panic, 返回值不合定义时
-//! 回 "失败应答": 应答类型顶层有 `*/msg/Receipt` 字段 (`code` + `message` + `detail_json`) 时以零值应答为底填回执
-//! (请求解不了 `code=1` INVALID_REQUEST, 其余 `code=5` INTERNAL_ERROR, `detail_json` 含 `error` 与 `traceback`/`path`);
-//! 没有回执字段时回零值应答. 失败都交给 [`ServiceOptions::on_failure`] (默认 `tracing` 记 warn).
+//! 回失败应答, 内容由 [`FailureOptions::on_failure`] 决定 (默认零值应答).
+//!
+//! client: 失败的分类与判定时序见 [`CallError`].
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread::{self, JoinHandle, ThreadId};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use hiroz::attachment::{Attachment, GidArray};
-use hiroz::entity::{EndpointEntity, EndpointKind, Entity, TypeInfo};
+use hiroz::entity::{EndpointEntity, EndpointKind, TypeInfo};
 use hiroz::msg::ZService;
 use hiroz::service::ZServer;
 use zenoh::Wait as _;
@@ -27,19 +27,17 @@ use zenoh::key_expr::KeyExpr;
 use zenoh::liveliness::LivelinessToken;
 use zenoh::query::{ConsolidationMode, Querier, Query, QueryTarget};
 
-use rosz_decode::msg::{Array, BaseType, FieldType, Primitive};
-
+use crate::call::{CallError, Servers};
+use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::session::Session;
 use crate::transport::{self, Transport};
 use crate::{Error, Registry, Value};
 
-/// 查询超时: 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s). `call` 不给超时时最多等这么久.
-pub const QUERY_TIMEOUT: Duration = Duration::from_secs(600);
+/// `call` 最多等这么久, 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s).
+pub const CALL_TIMEOUT_MAX: Duration = Duration::from_secs(600);
 
-/// 回执约定 (`erban_interfaces/msg/Receipt`) 的公共码: 请求字段缺失/格式错
-pub const RECEIPT_INVALID_REQUEST: u8 = 1;
-/// 回执约定的公共码: 服务端自身问题 (未捕获异常等)
-pub const RECEIPT_INTERNAL_ERROR: u8 = 5;
+/// 查询超时比 `call` 的最长时限多出的余量: 让本地时限总是先到, 查询不经应答就结束时即可断定不是超时
+const QUERY_TIMEOUT_MARGIN: Duration = Duration::from_secs(5);
 
 /// 只有 CDR 封装头 (小端) 的空消息: 零值应答都编不出时的兜底
 const CDR_LE_HEADER: [u8; 4] = [0, 1, 0, 0];
@@ -51,59 +49,21 @@ impl ZService for RawSrv {
     type Response = Vec<u8>;
 }
 
-/// handler 的失败: 消息给人看, `traceback` 可选 (Python 绑定填异常栈).
-#[derive(Clone, Debug, PartialEq)]
-pub struct HandlerError {
-    pub message: String,
-    pub traceback: Option<String>,
-}
-
-impl<E: std::error::Error> From<E> for HandlerError {
-    fn from(error: E) -> Self {
-        HandlerError { message: error.to_string(), traceback: None }
-    }
-}
-
-/// 一次失败的服务调用 (服务端侧), 交给 [`ServiceOptions::on_failure`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct ServiceFailure {
-    /// 带首 `/` 的服务名
-    pub service: String,
-    pub kind: FailureKind,
-    pub message: String,
-    pub traceback: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FailureKind {
-    /// 请求缺 attachment (无法应答) 或 payload 不合请求定义 (回 INVALID_REQUEST)
-    BadRequest,
-    /// handler 返回错误或 panic (回 INTERNAL_ERROR)
-    Handler,
-    /// handler 返回值不合应答定义 (回 INTERNAL_ERROR)
-    BadResponse,
-    /// 应答发不出去
-    Reply,
-}
-
 /// 服务端处理函数: `(请求, 零值应答) -> 应答`. 零值应答同 rclpy 回调拿到的空 response, 可改后返回, 也可返回别的值.
-pub type Handler = dyn Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, HandlerError> + Send + Sync;
-
-/// 失败观察者.
-pub type FailureHook = dyn Fn(&ServiceFailure) + Send + Sync;
+pub type Handler = dyn Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, BoxError> + Send + Sync;
 
 /// 服务端选项.
 #[derive(Clone)]
 pub struct ServiceOptions {
     /// 工作线程数, 至少 1 (0 按 1). 多于 1 时 handler 可能并发.
     pub workers: usize,
-    /// 每次失败调一次 (在工作线程里); None 为 `tracing::warn!`
-    pub on_failure: Option<Arc<FailureHook>>,
+    /// 失败的上报与应答
+    pub failure: FailureOptions,
 }
 
 impl Default for ServiceOptions {
     fn default() -> Self {
-        ServiceOptions { workers: 1, on_failure: None }
+        ServiceOptions { workers: 1, failure: FailureOptions::default() }
     }
 }
 
@@ -152,9 +112,10 @@ impl Session {
         handler: H,
     ) -> Result<Service, Error>
     where
-        H: Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, HandlerError> + Send + Sync + 'static,
+        H: Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, BoxError> + Send + Sync + 'static,
     {
-        let srv = SrvType::resolve(self.registry(), srv_type)?;
+        let registry = self.registry();
+        let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
         let service = qualify(&transport, name)?;
         let builder = transport.node().create_service_impl::<RawSrv>(&service, Some(srv.type_info.clone()));
@@ -177,27 +138,39 @@ impl Session {
         let worker = Arc::new(Worker {
             service: service.clone(),
             srv: srv.clone(),
-            registry: self.registry().clone(),
+            registry,
             key_expr,
             handler: Box::new(handler),
-            on_failure: options.on_failure,
+            failure: options.failure,
             queue: Mutex::new(rx),
+            abandoned: AtomicBool::new(false),
+            exited: Mutex::new(0),
+            on_exit: Condvar::new(),
         });
-        let mut workers = Vec::new();
+        let mut threads = Vec::new();
         for i in 0..options.workers.max(1) {
             let worker = worker.clone();
             let thread = thread::Builder::new()
                 .name(format!("rosz-srv-{i}"))
                 .spawn(move || worker.run())
                 .map_err(Error::Spawn)?;
-            workers.push(thread);
+            threads.push(thread);
         }
-        Ok(Service { server: Some(server), sender, workers, service, srv_type: srv.name, _transport: transport })
+        Ok(Service {
+            server: Some(server),
+            sender,
+            worker,
+            threads,
+            service,
+            srv_type: srv.name,
+            _transport: transport,
+        })
     }
 
     /// 建通用客户端并声明 SC token. `srv_type` 为 `包/srv/类型`.
     pub async fn create_client(&self, srv_type: &str, name: &str) -> Result<Client, Error> {
-        let srv = SrvType::resolve(self.registry(), srv_type)?;
+        let registry = self.registry();
+        let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
         let service = qualify(&transport, name)?;
         let blocking = transport.clone();
@@ -219,7 +192,7 @@ impl Session {
                 .declare_querier((*format.topic_key_expr(&entity)?).clone())
                 .target(QueryTarget::AllComplete)
                 .consolidation(ConsolidationMode::None)
-                .timeout(QUERY_TIMEOUT)
+                .timeout(CALL_TIMEOUT_MAX + QUERY_TIMEOUT_MARGIN)
                 .wait()?;
             let token = session.liveliness().declare_token((*format.liveliness_key_expr(&entity, &session.zid())?).clone()).wait()?;
             let gid = hiroz::entity::endpoint_gid(&entity).ok_or("客户端实体缺节点身份")?;
@@ -235,18 +208,19 @@ impl Session {
                 sequence: AtomicI64::new(1),
                 service,
                 srv,
-                registry: self.registry().clone(),
+                registry,
                 transport,
             }),
         })
     }
 }
 
-/// 服务端. drop 即撤销 (撤 queryable 与 token), 工作线程处理完手上的请求后退出; [`Service::close`] 另等它们退出.
+/// 服务端. drop 即撤销 (撤 queryable 与 token), 工作线程处理完已收到的请求后退出; 要等它们处理完用 [`Service::close`].
 pub struct Service {
     server: Option<ZServer<RawSrv, ()>>,
     sender: Arc<Mutex<Option<Sender<Query>>>>,
-    workers: Vec<JoinHandle<()>>,
+    worker: Arc<Worker>,
+    threads: Vec<JoinHandle<()>>,
     service: String,
     srv_type: String,
     // 在 server 之后 drop: 端点先撤, 节点与会话后关
@@ -264,26 +238,27 @@ impl Service {
         &self.srv_type
     }
 
-    fn shutdown(&mut self) {
-        self.server.take();
-        self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
+    /// 不再收请求 (新到的不应答即结束), 最多等 `timeout` 让工作线程处理完已收到的请求, 再撤销. 期间 token 仍在,
+    /// 等应答的对端不会当作服务端下线. 超时后还没开始的请求不再处理, 正在跑的 handler 不打断但其应答丢弃 (都上报).
+    /// 在本服务的 handler 里调时不等自己.
+    pub fn close(mut self, timeout: Duration) {
+        self.stop_receiving();
+        let current = thread::current().id();
+        self.threads.retain(|thread| thread.thread().id() != current);
+        if !self.worker.wait_exited(self.threads.len(), timeout) {
+            self.worker.abandoned.store(true, Ordering::Release);
+        }
     }
 
-    /// 撤销并等工作线程处理完手上的请求后退出 (在本服务的 handler 里调则不等).
-    pub fn close(mut self) {
-        self.shutdown();
-        let current: ThreadId = thread::current().id();
-        for worker in self.workers.drain(..) {
-            if worker.thread().id() != current {
-                let _ = worker.join();
-            }
-        }
+    fn stop_receiving(&self) {
+        self.sender.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
-        self.shutdown();
+        self.server.take();
+        self.stop_receiving();
     }
 }
 
@@ -293,127 +268,80 @@ struct Worker {
     registry: Arc<Registry>,
     key_expr: KeyExpr<'static>,
     handler: Box<Handler>,
-    on_failure: Option<Arc<FailureHook>>,
+    failure: FailureOptions,
     queue: Mutex<Receiver<Query>>,
+    /// 已限时撤销而没处理完: 不再处理与应答
+    abandoned: AtomicBool,
+    /// 已退出的工作线程数
+    exited: Mutex<usize>,
+    on_exit: Condvar,
 }
 
 impl Worker {
     fn run(&self) {
-        loop {
-            let query = self.queue.lock().unwrap_or_else(|e| e.into_inner()).recv();
-            let Ok(query) = query else { return };
-            self.serve(query);
+        while let Some(query) = self.next_query() {
+            if self.is_abandoned() {
+                self.failure.report(&self.failed(FailureKind::Reply, "服务端已撤销, 请求没有处理"));
+            } else {
+                self.serve(query);
+            }
         }
+        *self.exited.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.on_exit.notify_all();
     }
 
-    fn fail(&self, kind: FailureKind, message: String, traceback: Option<String>) {
-        let failure = ServiceFailure { service: self.service.clone(), kind, message, traceback };
-        match &self.on_failure {
-            Some(hook) => {
-                // 观察者自己出错不能拖垮工作线程
-                let _ = catch_unwind(AssertUnwindSafe(|| hook(&failure)));
-            }
-            None => tracing::warn!(service = %failure.service, kind = ?failure.kind, "{}", failure.message),
-        }
+    fn next_query(&self) -> Option<Query> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).recv().ok()
+    }
+
+    fn is_abandoned(&self) -> bool {
+        self.abandoned.load(Ordering::Acquire)
+    }
+
+    /// 等到有 `count` 个工作线程退出; 超时为 false.
+    fn wait_exited(&self, count: usize, timeout: Duration) -> bool {
+        let exited = self.exited.lock().unwrap_or_else(|e| e.into_inner());
+        let wait = self.on_exit.wait_timeout_while(exited, timeout, |exited| *exited < count);
+        *wait.unwrap_or_else(|e| e.into_inner()).0 >= count
+    }
+
+    fn failed(&self, kind: FailureKind, error: impl Into<BoxError>) -> Failure {
+        Failure { name: self.service.clone(), kind, error: error.into().into() }
     }
 
     fn serve(&self, query: Query) {
         let Some(attachment) = query.attachment().and_then(|a| Attachment::try_from(a).ok()) else {
             // 没有请求序号就没法让对端认领应答: 只能不回
-            return self.fail(FailureKind::BadRequest, "请求缺 rmw_zenoh attachment, 不应答".into(), None);
+            let failure = self.failed(FailureKind::BadRequest, "请求缺 rmw_zenoh attachment, 不应答");
+            return self.failure.report(&failure);
         };
         let payload = query.payload().map(|p| p.to_bytes().into_owned()).unwrap_or_default();
-        let response = self.respond(&payload);
+        let response = self.respond(&payload).unwrap_or_else(|failure| {
+            let response = self.failure.response(&failure, &self.registry, &self.srv.response);
+            self.registry.encode(&self.srv.response, &response).unwrap_or_else(|_| CDR_LE_HEADER.to_vec())
+        });
+        if self.is_abandoned() {
+            return self.failure.report(&self.failed(FailureKind::Reply, "服务端已撤销, 丢弃应答"));
+        }
         let reply = query
             .reply(&self.key_expr, response)
             .attachment(ZBytes::from(Attachment::new(attachment.sequence_number, attachment.source_gid)))
             .wait();
         if let Err(e) = reply {
-            self.fail(FailureKind::Reply, format!("应答发送失败: {e}"), None);
+            self.failure.report(&self.failed(FailureKind::Reply, e));
         }
     }
 
-    /// 请求 payload -> 应答 CDR. 失败一律回失败应答, 不让对端等到超时.
-    fn respond(&self, payload: &[u8]) -> Vec<u8> {
-        let request = match self.registry.decode(&self.srv.request, payload) {
-            Ok(request) => request.into_owned(),
-            Err(e) => {
-                let message = format!("请求不合 {}: {e}", self.srv.request);
-                self.fail(FailureKind::BadRequest, message.clone(), None);
-                return self.failure_response(RECEIPT_INVALID_REQUEST, &message, &[]);
-            }
-        };
+    /// 请求 payload -> 应答 CDR.
+    fn respond(&self, payload: &[u8]) -> Result<Vec<u8>, Failure> {
+        let request = self.registry.decode(&self.srv.request, payload).map(Value::into_owned);
+        let request = request.map_err(|e| self.failed(FailureKind::BadRequest, e))?;
         let zero = self.registry.zero_value(&self.srv.response).unwrap_or(Value::Message(Vec::new()));
-        let outcome = catch_unwind(AssertUnwindSafe(|| (self.handler)(request, zero)));
-        let value = match outcome {
-            Ok(Ok(value)) => value,
-            Ok(Err(HandlerError { message, traceback })) => {
-                self.fail(FailureKind::Handler, message.clone(), traceback.clone());
-                let detail = traceback.map(|t| ("traceback", t));
-                return self.failure_response(RECEIPT_INTERNAL_ERROR, &message, detail.as_slice());
-            }
-            Err(panic) => {
-                let message = panic_message(panic.as_ref());
-                self.fail(FailureKind::Handler, message.clone(), None);
-                return self.failure_response(RECEIPT_INTERNAL_ERROR, &message, &[]);
-            }
-        };
-        match self.registry.encode(&self.srv.response, &value) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                let message = format!("handler 返回值不合 {}: {e}", self.srv.response);
-                self.fail(FailureKind::BadResponse, message.clone(), None);
-                self.failure_response(RECEIPT_INTERNAL_ERROR, &message, &[("path", e.path().into())])
-            }
-        }
+        let response = catch_unwind(AssertUnwindSafe(|| (self.handler)(request, zero)))
+            .unwrap_or_else(|panic| Err(panic_error(panic.as_ref())))
+            .map_err(|e| self.failed(FailureKind::Handler, e))?;
+        self.registry.encode(&self.srv.response, &response).map_err(|e| self.failed(FailureKind::BadResponse, e))
     }
-
-    /// 零值应答; 顶层有回执字段时填回执. `detail` 并入 `detail_json` (另有 `error` 为 `message`).
-    fn failure_response(&self, code: u8, message: &str, detail: &[(&str, String)]) -> Vec<u8> {
-        let mut zero = self.registry.zero_value(&self.srv.response).unwrap_or(Value::Message(Vec::new()));
-        if let (Some(field), Value::Message(fields)) = (self.receipt_field(), &mut zero) {
-            let mut json = serde_json::Map::new();
-            json.insert("error".into(), message.into());
-            for (key, value) in detail {
-                json.insert((*key).into(), value.as_str().into());
-            }
-            let detail_json = serde_json::Value::Object(json).to_string();
-            if let Some((_, Value::Message(receipt))) = fields.iter_mut().find(|(name, _)| **name == *field) {
-                for (name, value) in receipt.iter_mut() {
-                    match &**name {
-                        "code" => *value = Value::U8(code),
-                        "message" => *value = Value::String(message.into()),
-                        "detail_json" => *value = Value::String(detail_json.clone()),
-                        _ => {}
-                    }
-                }
-            }
-        }
-        self.registry.encode(&self.srv.response, &zero).unwrap_or_else(|_| CDR_LE_HEADER.to_vec())
-    }
-
-    /// 应答类型顶层的回执字段名: 类型为 `*/msg/Receipt` 且有 `code` (uint8), `message`, `detail_json` (string).
-    fn receipt_field(&self) -> Option<String> {
-        let def = self.registry.get(&self.srv.response)?;
-        def.fields.iter().find(|f| is_receipt(&self.registry, &f.ty)).map(|f| f.name.to_string())
-    }
-}
-
-fn is_receipt(registry: &Registry, ty: &FieldType) -> bool {
-    let BaseType::Message(name) = &ty.base else { return false };
-    let Some(def) = registry.get(name).filter(|_| ty.array == Array::Single && name.ends_with("/msg/Receipt")) else {
-        return false;
-    };
-    let has = |field: &str, base: BaseType| {
-        def.fields.iter().any(|f| &*f.name == field && f.ty == FieldType { base: base.clone(), array: Array::Single })
-    };
-    let string = BaseType::String { bound: None };
-    has("code", BaseType::Primitive(Primitive::U8)) && has("message", string.clone()) && has("detail_json", string)
-}
-
-fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
-    let text = panic.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| panic.downcast_ref::<String>().cloned());
-    format!("handler panic: {}", text.unwrap_or_default())
 }
 
 /// 通用服务客户端. 克隆共享; 最后一个 drop 即撤销 (撤 querier 与 token).
@@ -445,43 +373,39 @@ impl Client {
         &self.inner.srv.name
     }
 
-    /// 图里有没有同名同类型的服务端 (只看 SS token; 同 rclpy `service_is_ready`).
+    /// 图里有没有服务端 (同名, 类型与其 hash 一致; 只看 SS token).
     pub fn service_is_ready(&self) -> bool {
-        let graph = self.inner.transport.node().graph();
-        graph.get_entities_by_service(EndpointKind::Service, &self.inner.service).iter().any(|entity| match &**entity {
-            Entity::Endpoint(e) => e.type_info.as_ref().is_some_and(|t| t.name == self.inner.srv.type_info.name),
-            Entity::Node(_) => false,
-        })
+        !self.servers().is_empty()
+    }
+
+    fn servers(&self) -> Servers {
+        Servers::now(&self.inner.transport, &self.inner.service, &self.inner.srv.type_info)
     }
 
     /// 等到有服务端 (只看 SS token); `timeout` 为 None 时一直等. 超时为 false.
     pub async fn wait_for_service(&self, timeout: Option<Duration>) -> bool {
-        let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-        let notify = self.inner.transport.graph_changed();
-        loop {
-            let changed = notify.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.service_is_ready() {
-                return true;
-            }
-            match deadline {
-                Some(deadline) => {
-                    if tokio::time::timeout_at(deadline, changed).await.is_err() {
-                        return self.service_is_ready();
-                    }
-                }
-                None => changed.await,
+        let ready = self.inner.transport.graph_until(|| self.service_is_ready());
+        match timeout {
+            Some(timeout) => tokio::time::timeout(timeout, ready).await.is_ok() || self.service_is_ready(),
+            None => {
+                ready.await;
+                true
             }
         }
     }
 
-    /// 按定义校验并编码请求后调用, 返回应答值树. 请求不合定义为 [`Error::Encode`] (什么也不发).
-    /// 预期内失败为 `Ok(None)`: `timeout` 到了 (None 时同 rclpy 不设本地超时, 但查询本身 600 s 后结束, 同 rmw_zenoh 默认),
-    /// 或没有服务端 (查询立即结束). 应答解不了为 [`Error::Decode`].
-    pub async fn call(&self, request: &Value<'_>, timeout: Option<Duration>) -> Result<Option<Value<'static>>, Error> {
+    /// 按定义校验并编码请求后调用, 返回应答值树. `timeout` 为 None 或更长时取 [`CALL_TIMEOUT_MAX`].
+    /// 请求不合定义为 [`Error::Encode`], 没有服务端为 [`CallError::ServiceUnavailable`], 都什么也不发; 发出后
+    /// 时限内没有应答为 [`CallError::Timeout`], 服务端下线为 [`CallError::ServerLost`]; 应答解不了为 [`Error::Decode`].
+    pub async fn call(&self, request: &Value<'_>, timeout: Option<Duration>) -> Result<Value<'static>, Error> {
         let inner = &self.inner;
         let payload = inner.registry.encode(&inner.srv.request, request)?;
+        let name = || inner.service.clone();
+        let servers = self.servers();
+        if servers.is_empty() {
+            return Err(CallError::ServiceUnavailable(name()).into());
+        }
+        let timeout = timeout.map_or(CALL_TIMEOUT_MAX, |t| t.min(CALL_TIMEOUT_MAX));
         let sequence = inner.sequence.fetch_add(1, Ordering::AcqRel);
         let attachment = ZBytes::from(Attachment::new(sequence, inner.gid));
         let replies = inner.querier.get().payload(payload).attachment(attachment).await.map_err(Error::Zenoh)?;
@@ -494,11 +418,12 @@ impl Client {
             }
             None
         };
-        let payload = match timeout {
-            Some(timeout) => tokio::time::timeout(timeout, first).await.ok().flatten(),
-            None => first.await,
+        let payload = tokio::select! {
+            biased;
+            first = first => first.ok_or_else(|| CallError::ServerLost(name()))?,
+            () = servers.lost() => return Err(CallError::ServerLost(name()).into()),
+            () = tokio::time::sleep(timeout) => return Err(CallError::Timeout { name: name(), timeout }.into()),
         };
-        let Some(payload) = payload else { return Ok(None) };
-        Ok(Some(inner.registry.decode(&inner.srv.response, &payload)?.into_owned()))
+        Ok(inner.registry.decode(&inner.srv.response, &payload)?.into_owned())
     }
 }

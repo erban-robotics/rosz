@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use rosz_access::QosProfile;
 
+use crate::exit::detach;
 use crate::value::to_value;
 use crate::{RUNTIME, Session, to_py_err};
 
@@ -85,8 +86,7 @@ pub(crate) fn create_publisher(
     qos_profile: Option<QosArg>,
 ) -> PyResult<Publisher> {
     let qos = qos_profile.map_or(Ok(QosProfile::default()), QosArg::into_profile)?;
-    let publisher = py
-        .detach(|| RUNTIME.block_on(session.inner.create_publisher(msg_type, topic, qos)))
+    let publisher = detach(py, || RUNTIME.block_on(session.inner.create_publisher(msg_type, topic, qos)))?
         .map_err(|e| to_py_err(py, e))?;
     Ok(Publisher { inner: Mutex::new(Some(publisher)) })
 }
@@ -109,7 +109,7 @@ impl Publisher {
     /// 按定义校验 dict 并发出; 不合定义抛 `rosz.EncodeError`, 什么也不发.
     fn publish(&self, py: Python<'_>, msg: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = to_value(msg)?;
-        py.detach(|| self.with(|p| p.publish(&value)))?.map_err(|e| to_py_err(py, e))
+        detach(py, || self.with(|p| p.publish(&value)))??.map_err(|e| to_py_err(py, e))
     }
 
     /// 带首 `/` 的话题名

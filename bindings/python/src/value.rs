@@ -15,6 +15,8 @@ use rosz_access::{EncodeError as RustEncodeError, Value};
 
 pyo3::create_exception!(rosz, EncodeError, PyValueError, "值不合消息定义 (字段缺失, 多出, 类型不符, 越界等); `path` 为字段路径");
 
+pyo3::create_exception!(rosz, DecodeError, PyValueError, "收到的服务请求或应答不合定义");
+
 /// 抛给 Python 的编码错误, 带 `path` 属性.
 pub(crate) fn encode_error(py: Python<'_>, error: &RustEncodeError) -> PyErr {
     let err = EncodeError::new_err(error.to_string());
@@ -118,5 +120,6 @@ fn numpy_array(obj: &Bound<'_, PyAny>) -> Option<Value<'static>> {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("EncodeError", m.py().get_type::<EncodeError>())
+    m.add("EncodeError", m.py().get_type::<EncodeError>())?;
+    m.add("DecodeError", m.py().get_type::<DecodeError>())
 }

@@ -1,15 +1,19 @@
 """互通测试: 服务. rosz server 由 jazzy 容器内 rclpy client 与 `ros2 service call` 调, rosz client 调容器内 rclpy server.
 
 由 scripts/jazzy/e2e.sh 运行; 另需环境变量 ROSZ_JAZZY_CONTAINER (容器名). 容器内 rclpy 对端见 scripts/jazzy/service.py,
-带 Receipt 的 erban 服务用 scripts/jazzy/erban_interfaces.sh 现编.
+带 Receipt 回执的 erban 服务 (使用方约定, 经 on_failure 填) 用 scripts/jazzy/erban_interfaces.sh 现编.
 """
 
 import json
 import os
 import shlex
 import subprocess
+import sys
 import threading
 import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -72,64 +76,202 @@ def test_ros2_service_call_reaches_rosz_server(rz):
     assert "SetBool_Response(success=False, message='rosz True False')" in out.stdout
 
 
-def test_rosz_client_calls_rclpy_server(rz):
+@contextmanager
+def rclpy_server(name, delay_sec=0.0):
+    """容器内的 rclpy SetBool 服务端 (每次应答前等 delay_sec), 出 with 时 (或提前经 kill()) 强杀."""
     peer = subprocess.Popen(
-        ["docker", "exec", CONTAINER, "bash", "-c", "source /env.sh; exec python3 /rosz/scripts/jazzy/service.py server /rclpy/set_bool"],
+        ["docker", "exec", CONTAINER, "bash", "-c", f"source /env.sh; exec python3 /rosz/scripts/jazzy/service.py server {name} {delay_sec}"],
         stdout=subprocess.PIPE,
         text=True,
     )
+
+    def kill():
+        in_container(f"pkill -9 -f 'service[.]py server {name} '")
+        peer.wait(timeout=10)
+
     try:
         assert peer.stdout.readline().strip() == "ready"
+        yield kill
+    finally:
+        kill()
+
+
+def outcome_of(call):
+    """调用的应答, 或抛出的 rosz.CallError 的类型."""
+    try:
+        return call()
+    except rosz.CallError as error:
+        return type(error)
+
+
+def test_rosz_client_calls_rclpy_server(rz):
+    with rclpy_server("/rclpy/set_bool"):
         client = rz.create_client("std_srvs/srv/SetBool", "/rclpy/set_bool")
         got = [client.wait_for_service(timeout_sec=10), client.call({"data": True}, timeout_sec=10)]
-    finally:
-        in_container("pkill -9 -f 'service[.]py server /rclpy/set_bool'")
-        peer.wait(timeout=10)
     assert got == [True, {"success": True, "message": "rclpy True"}]
 
 
-def test_receipt_reports_handler_failure(rz):
+def test_call_right_after_connect_finds_server():
+    with rclpy_server("/rclpy/fresh"):
+        rosz.connect().create_client("std_srvs/srv/SetBool", "/rclpy/fresh").wait_for_service(timeout_sec=10)
+        # 服务端已在图里: 每次都用新会话, 连上就调
+        got = [
+            outcome_of(lambda: rosz.connect().create_client("std_srvs/srv/SetBool", "/rclpy/fresh").call({"data": True}, timeout_sec=10))
+            for _ in range(20)
+        ]
+    assert got == [{"success": True, "message": "rclpy True"}] * 20
+
+
+def test_call_failures_tell_unsent_from_unknown_outcome(rz):
+    nobody = rz.create_client("std_srvs/srv/SetBool", "/rosz/nobody")
+    with rclpy_server("/rclpy/slow", delay_sec=60) as kill:
+        client = rz.create_client("std_srvs/srv/SetBool", "/rclpy/slow")
+        ready = [client.wait_for_service(timeout_sec=10), nobody.wait_for_service(timeout_sec=0.5)]
+        started = time.monotonic()
+        got = [
+            outcome_of(lambda: nobody.call({"data": True}, timeout_sec=30)),
+            outcome_of(lambda: client.call({"data": True}, timeout_sec=0.5)),
+        ]
+        # 服务端在调用途中死掉, 远早于应答与调用时限
+        killer = threading.Timer(1, kill)
+        killer.start()
+        got.append(outcome_of(lambda: client.call({"data": True}, timeout_sec=50)))
+        elapsed = time.monotonic() - started
+        killer.join()
+        # 死后再调即没有服务端
+        got.append(outcome_of(lambda: client.call({"data": True}, timeout_sec=30)))
+    assert (ready, got, elapsed < 20) == (
+        [True, False],
+        [rosz.ServiceUnavailable, rosz.CallTimeout, rosz.ServerLost, rosz.ServiceUnavailable],
+        True,
+    )
+
+
+def test_on_failure_fills_project_receipt(rz):
+    """回执是使用方的约定: rosz 只把错误与零值应答交给 on_failure."""
     subprocess.run([str(REPO / "scripts/jazzy/erban_interfaces.sh"), CONTAINER], check=True)
 
     def get_preset(request, response):
         if request["name"] == "boom":
             raise RuntimeError("预设坏了")
+        if request["name"] == "bad":
+            return {"preset_yaml": 1}
         response["preset_yaml"] = f"name: {request['name']}"
         return response
 
-    with rz.create_service("erban_interfaces/srv/GetPreset", "/rosz/get_preset", get_preset):
-        ok, failed = rclpy_call(
-            "erban_interfaces/srv/GetPreset",
-            "/rosz/get_preset",
-            {"preset_type": "mpc", "name": "home"},
-            {"preset_type": "mpc", "name": "boom"},
-        )
-    detail = json.loads(failed["receipt"]["detail_json"])
-    assert (ok, failed["receipt"]["code"], failed["preset_yaml"], "预设坏了" in detail["traceback"]) == (
-        {"receipt": {"code": 0, "message": "", "detail_json": ""}, "preset_yaml": "name: home"},
-        5,
-        "",
-        True,
-    )
-
-
-def test_timeout_and_unreachable_return_none_instead_of_hanging(rz):
-    def slow(request, response):
-        time.sleep(3)
+    def fill_receipt(error, response):
+        detail = {"path": error.path} if isinstance(error, rosz.EncodeError) else {"lines": traceback.format_tb(error.__traceback__)}
+        response["receipt"] = {"code": 5, "message": str(error), "detail_json": json.dumps(detail)}
         return response
 
-    with rz.create_service("std_srvs/srv/SetBool", "/rosz/slow", slow):
-        client = rz.create_client("std_srvs/srv/SetBool", "/rosz/slow")
-        nobody = rz.create_client("std_srvs/srv/SetBool", "/rosz/nobody")
+    with rz.create_service("erban_interfaces/srv/GetPreset", "/rosz/get_preset", get_preset, on_failure=fill_receipt):
+        ok, failed, bad = rclpy_call(
+            "erban_interfaces/srv/GetPreset",
+            "/rosz/get_preset",
+            *({"preset_type": "mpc", "name": name} for name in ("home", "boom", "bad")),
+        )
+    boom_lines = json.loads(failed["receipt"]["detail_json"])["lines"]
+    assert (ok, failed["receipt"]["code"], failed["receipt"]["message"], "get_preset" in boom_lines[-1]) == (
+        {"receipt": {"code": 0, "message": "", "detail_json": ""}, "preset_yaml": "name: home"},
+        5,
+        "预设坏了",
+        True,
+    )
+    assert (bad["receipt"]["code"], json.loads(bad["receipt"]["detail_json"])) == (5, {"path": "receipt"})
+
+
+def test_failed_handler_gets_zero_response_and_logs_traceback(rz, caplog):
+    def boom(_request, _response):
+        raise RuntimeError("坏了")
+
+    def bad_hook(_error, _response):
+        raise RuntimeError("钩子也坏了")
+
+    with rz.create_service("std_srvs/srv/SetBool", "/rosz/boom", boom), rz.create_service(
+        "std_srvs/srv/SetBool", "/rosz/bad_hook", boom, on_failure=bad_hook
+    ):
+        clients = [rz.create_client("std_srvs/srv/SetBool", name) for name in ("/rosz/boom", "/rosz/bad_hook")]
+        got = [c.wait_for_service(timeout_sec=5) and c.call({"data": True}, timeout_sec=5) for c in clients]
+    logged = [str(record.exc_info[1]) for record in caplog.records if record.name == "rosz"]
+    assert (got, logged) == ([{"success": False, "message": ""}] * 2, ["坏了", "坏了", "钩子也坏了"])
+
+
+@pytest.mark.parametrize(
+    ("timeout_sec", "outcome"),
+    [(10, {"success": True, "message": "做完了"}), (0.5, rosz.ServerLost)],
+    ids=["等在途请求应答后退出", "到时限就退出"],
+)
+def test_destroy_waits_for_running_handler_up_to_timeout(rz, timeout_sec, outcome):
+    handling, release = threading.Event(), threading.Event()
+
+    def slow(_request, _response):
+        handling.set()
+        release.wait(2 if timeout_sec > 2 else 30)
+        return {"success": True, "message": "做完了"}
+
+    # 用另一个会话调: 同会话里服务端 token 的撤销不经 router
+    client = rosz.connect().create_client("std_srvs/srv/SetBool", "/rosz/destroyed")
+    service = rz.create_service("std_srvs/srv/SetBool", "/rosz/destroyed", slow)
+    assert client.wait_for_service(timeout_sec=5)
+    with ThreadPoolExecutor(1) as pool:
+        call = pool.submit(outcome_of, lambda: client.call({"data": True}, timeout_sec=25))
+        assert handling.wait(5)
         started = time.monotonic()
-        got = [
-            client.wait_for_service(timeout_sec=5),
-            client.call({"data": True}, timeout_sec=0.3),
-            nobody.wait_for_service(timeout_sec=0.3),
-            nobody.call({"data": True}),
-        ]
-        elapsed = time.monotonic() - started  # 出 with 时会等手上的慢请求处理完, 所以在里面计时
-    assert (got, elapsed < 2) == ([True, None, False, None], True)
+        service.destroy(timeout_sec=timeout_sec)
+        destroy_sec = time.monotonic() - started
+        got = call.result(timeout=20)
+    release.set()
+    assert (got, destroy_sec < 5, client.service_is_ready()) == (outcome, True, False)
+
+
+# 共享会话进程的退出: 主线程做完就结束, 守护线程停在 rosz 的阻塞调用里, 两个服务的 callback 正在跑 (一个占着 GIL, 一个频繁让出)
+EXIT_WITH_CALLS_IN_FLIGHT = """
+import threading, time, rosz
+
+TYPE = "std_srvs/srv/SetBool"
+session = rosz.shared()
+session.add_msg_dirs([{msg_dir!r}])
+assert session is rosz.shared()
+session.create_client("test_msgs/srv/BasicTypes", "/rosz/exit/added")  # 类型来自 add_msg_dirs
+
+running = [threading.Event(), threading.Event()]
+
+def spin(request, response):
+    running[0].set()
+    while True:
+        pass
+
+def nap(request, response):
+    running[1].set()
+    while True:
+        time.sleep(0.001)
+
+def forever(function):
+    def loop():
+        while True:
+            function()
+    threading.Thread(target=loop, daemon=True).start()
+
+services, clients = [], []
+for name, callback in (("echo", lambda _, response: response), ("spin", spin), ("nap", nap)):
+    services.append(session.create_service(TYPE, f"/rosz/exit/{{name}}", callback))
+    clients.append(session.create_client(TYPE, f"/rosz/exit/{{name}}"))
+    assert clients[-1].wait_for_service(timeout_sec=5)
+for client in clients:
+    forever(lambda client=client: client.call({{"data": True}}))
+subscription = session.subscribe(["/joint_states"])
+forever(subscription.recv)
+missing = session.create_client(TYPE, "/rosz/exit/missing")
+forever(missing.wait_for_service)
+assert all(event.wait(10) for event in running)
+print("退出", flush=True)
+"""
+
+
+def test_shared_session_process_exits_cleanly_with_calls_in_flight():
+    code = EXIT_WITH_CALLS_IN_FLIGHT.format(msg_dir=str(REPO / "messages/test"))
+    results = [subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60) for _ in range(5)]
+    assert [(r.returncode, r.stdout, r.stderr) for r in results] == [(0, "退出\n", "")] * 5
 
 
 def test_workers_run_handlers_concurrently(rz):

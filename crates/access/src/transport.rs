@@ -215,6 +215,25 @@ impl Transport {
         self.inner.node.graph().change_notify.clone()
     }
 
+    /// 等到图满足 `condition`: 先查一次, 之后每次图变化再查.
+    pub async fn graph_until(&self, condition: impl Fn() -> bool) {
+        let notify = self.graph_changed();
+        loop {
+            let changed = notify.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if condition() {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// 关闭 zenoh 会话: 其上的端点全部失效.
+    pub async fn close(&self) -> Result<(), zenoh::Error> {
+        self.inner.node.session().close().await
+    }
+
     /// 按发布端的话题, 类型名, hash 订阅原始字节, 并声明订阅端 token (按需发布的话题因此开始发布).
     /// `qos.transient_local` 时先取各发布端缓存的历史 (至多 `depth` 条).
     ///

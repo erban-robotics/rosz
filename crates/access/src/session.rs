@@ -1,11 +1,12 @@
 use std::env;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 
 use crate::transport::{self, Endpoint, Qos, RawSubscriber, Transport};
-use crate::{Error, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
+use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
 
 const DEFAULT_ROUTER_PORT: u16 = 7447;
 /// 每个订阅的待取队列; 满了丢新到的 (消费方太慢时不无限占内存)
@@ -38,7 +39,8 @@ pub struct Session {
 
 struct Inner {
     transport: Transport,
-    registry: Arc<Registry>,
+    /// 整份替换: 追加目录不影响已建的端点与订阅, 它们各留一份建立时的
+    registry: RwLock<Arc<Registry>>,
 }
 
 impl Session {
@@ -49,15 +51,33 @@ impl Session {
         let transport = Transport::open(endpoint.clone(), domain)
             .await
             .map_err(|source| Error::Connect { router: endpoint, source })?;
-        Ok(Session { inner: Arc::new(Inner { transport, registry: Arc::new(registry) }) })
+        Ok(Session { inner: Arc::new(Inner { transport, registry: RwLock::new(Arc::new(registry)) }) })
     }
 
     pub(crate) fn transport(&self) -> &Transport {
         &self.inner.transport
     }
 
-    pub fn registry(&self) -> &Arc<Registry> {
-        &self.inner.registry
+    /// 当前的注册表.
+    pub fn registry(&self) -> Arc<Registry> {
+        self.inner.registry.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// 追加目录下的 `.msg` 与 `.srv` (见 [`Registry::add_dir`]), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
+    /// 任一目录失败则都不追加.
+    pub fn add_msg_dirs(&self, dirs: impl IntoIterator<Item = impl AsRef<Path>>) -> Result<(), LoadError> {
+        let mut current = self.inner.registry.write().unwrap_or_else(|e| e.into_inner());
+        let mut registry = Registry::clone(&current);
+        for dir in dirs {
+            registry.add_dir(dir)?;
+        }
+        *current = Arc::new(registry);
+        Ok(())
+    }
+
+    /// 关闭连接, 其上的端点与订阅 (含克隆的会话上的) 全部失效. 不调也会在最后一个使用方 drop 时关.
+    pub async fn close(&self) -> Result<(), Error> {
+        self.inner.transport.close().await.map_err(Error::Zenoh)
     }
 
     /// 当前全部有发布端的话题, 按名字排序.
@@ -67,6 +87,7 @@ impl Session {
 
     /// 每话题一个代表发布端与汇总信息.
     fn topic_publishers(&self) -> Vec<(TopicInfo, Endpoint)> {
+        let registry = self.registry();
         // 代表发布端是 transient_local 的话题也标静态
         let mut out: Vec<_> = transport::by_topic(self.inner.transport.publishers())
             .into_values()
@@ -74,7 +95,7 @@ impl Session {
                 let type_name = publisher.ros_type();
                 let info = TopicInfo {
                     name: publisher.topic.clone(),
-                    decodability: self.inner.registry.check(&type_name, Some(&publisher.type_hash)),
+                    decodability: registry.check(&type_name, Some(&publisher.type_hash)),
                     type_name,
                     type_hash: publisher.type_hash.clone(),
                     transient_local: publisher.qos.transient_local,
@@ -111,7 +132,7 @@ impl Session {
             } else {
                 Qos::default()
             };
-            let (tx, registry, info) = (tx.clone(), self.inner.registry.clone(), Arc::new(info));
+            let (tx, registry, info) = (tx.clone(), self.registry(), Arc::new(info));
             let on_sample = move |sample| {
                 let _ = tx.try_send(Message::new(&info, sample, registry.clone()));
             };

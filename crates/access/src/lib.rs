@@ -2,9 +2,11 @@
 //!
 //! 对外 API: [`connect`], [`Session::topics`], [`Session::latest`], [`Session::subscribe`], [`Session::create_publisher`],
 //! [`Session::collect`], [`Session::create_service`], [`Session::create_client`].
-//! 预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误), 只有程序错误与连接失败为 `Err`.
+//! 取消息的预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误); 服务调用的失败为 [`CallError`].
 
+mod call;
 mod collect;
+mod failure;
 mod publish;
 mod service;
 mod session;
@@ -14,15 +16,14 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
+pub use call::CallError;
 pub use collect::{
     CollectError, CollectOptions, CollectStats, Collector, Compression, DEFAULT_CHUNK_SIZE, LatencyStats, TopicStats,
 };
 pub use publish::{Publisher, QosProfile};
-pub use service::{
-    Client, FailureKind, HandlerError, QUERY_TIMEOUT, RECEIPT_INTERNAL_ERROR, RECEIPT_INVALID_REQUEST, Service, ServiceFailure,
-    ServiceOptions,
-};
-pub use rosz_decode::{Decodability, DecodeError, EncodeError, Registry, Value};
+pub use failure::{BoxError, Failure, FailureHook, FailureKind, FailureOptions, FailureReporter};
+pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
+pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value};
 pub use session::{Session, Subscription, connect, resolve_router};
 use thiserror::Error;
 use transport::RawSample;
@@ -42,6 +43,8 @@ pub enum Error {
     UnknownType(String),
     #[error(transparent)]
     Encode(#[from] EncodeError),
+    #[error(transparent)]
+    Call(#[from] CallError),
     /// 收到的数据不合定义 (如服务应答)
     #[error(transparent)]
     Decode(#[from] DecodeError),

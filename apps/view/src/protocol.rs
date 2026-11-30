@@ -102,7 +102,7 @@ impl Hub {
             }
             catalog.next_id += 1;
             let id = catalog.next_id;
-            let json = channel_json(id, topic, registry);
+            let json = channel_json(id, topic, &registry);
             added.push(json.clone());
             added_ids.push(id);
             catalog.channels.insert(key, Channel { id, topic: topic.name.clone(), type_name: topic.type_name.clone(), json });

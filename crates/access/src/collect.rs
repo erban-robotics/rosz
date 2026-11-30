@@ -156,7 +156,7 @@ impl Session {
 
         let shared = Arc::new(Shared::default());
         let (tx, rx) = mpsc::channel();
-        let registry = self.registry().clone();
+        let registry = self.registry();
         let writer = {
             let (shared, registry) = (shared.clone(), registry.clone());
             thread::Builder::new()

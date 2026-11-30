@@ -1,7 +1,8 @@
 """服务互通测试的 rclpy 对端 (jazzy 容器内).
 
 用法:
-  python3 service.py server <服务名>                      SetBool 服务端: success=data, message="rclpy <data>"; 先打印 "ready", 一直服务到被杀
+  python3 service.py server <服务名> <秒>                 SetBool 服务端: 每次等这么久再应答 success=data, message="rclpy <data>";
+                                                         先打印 "ready", 一直服务到被杀
   python3 service.py client <包/srv/类型> <服务名> <JSON>...  等服务 (10 s), 依次按 JSON (字段 -> 值, 可嵌套 dict) 调用,
                                                          每个应答打印一行 JSON (值同 listen.py); 服务不可用时退出码 1
 """
@@ -9,6 +10,7 @@
 import importlib
 import json
 import sys
+import time
 
 import rclpy
 
@@ -27,10 +29,11 @@ def fill(msg, values):
     return msg
 
 
-def server(node, name):
+def server(node, name, delay_sec):
     from std_srvs.srv import SetBool
 
     def handle(request, response):
+        time.sleep(delay_sec)
         response.success = request.data
         response.message = f"rclpy {request.data}"
         return response
@@ -56,7 +59,7 @@ def main():
     rclpy.init()
     node = rclpy.create_node("rosz_service_peer")
     if sys.argv[1] == "server":
-        server(node, sys.argv[2])
+        server(node, sys.argv[2], float(sys.argv[3]))
     else:
         client(node, sys.argv[2], sys.argv[3], sys.argv[4:])
     node.destroy_node()

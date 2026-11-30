@@ -1,30 +1,32 @@
 //! rosz Python 绑定 (同步接口). 消息值为 dict, 数值数组与图像为 numpy.
 //!
-//! 预期内失败用返回值: 超时为 None, 解不了的消息 `value` 为 None 且 `error` 为原因;
-//! 只有程序错误 (话题不存在, 用法不对) 与连接失败抛异常.
+//! 取消息的预期内失败用返回值: 超时为 None, 解不了的消息 `value` 为 None 且 `error` 为原因.
+//! 服务调用失败抛 `CallError` 的子类; 程序错误 (话题不存在, 用法不对) 与连接失败也抛异常.
 
+mod callback;
 mod collect;
+mod exit;
 mod publish;
 mod service;
 mod value;
 
-use std::sync::{LazyLock, Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use numpy::{PyArray1, PyArrayMethods};
 use pyo3::exceptions::{PyConnectionError, PyIndexError, PyLookupError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyList};
 use rosz_access::{AlignError, Error, Registry, Value};
+
+use exit::{SIGNAL_POLL, block_on_interruptible, detach};
 
 pyo3::create_exception!(rosz, TopicNotFound, PyLookupError, "话题不存在; `candidates` 为最相近的已知话题");
 
 pub(crate) static RUNTIME: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("建 tokio 运行时")
 });
-
-/// 阻塞等待时每隔这么久回到 Python 检查一次 Ctrl-C
-pub(crate) const SIGNAL_POLL: Duration = Duration::from_millis(100);
 
 pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
     let message = error.to_string();
@@ -39,7 +41,8 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
         Error::InvalidArgument(_) => PyValueError::new_err(message),
         Error::UnknownType(_) => PyLookupError::new_err(message),
         Error::Encode(e) => value::encode_error(py, &e),
-        Error::Decode(_) => PyValueError::new_err(message),
+        Error::Call(e) => service::call_error(&e),
+        Error::Decode(_) => value::DecodeError::new_err(message),
     }
 }
 
@@ -51,10 +54,38 @@ fn connect(py: Python<'_>, router: Option<String>, domain: Option<u32>, msg_dirs
     for dir in msg_dirs.unwrap_or_default() {
         registry.add_dir(&dir).map_err(|e| PyValueError::new_err(e.to_string()))?;
     }
-    let session = py
-        .detach(|| RUNTIME.block_on(rosz_access::Session::open(router.as_deref(), domain, registry)))
-        .map_err(|e| to_py_err(py, e))?;
+    let session =
+        detach(py, || RUNTIME.block_on(rosz_access::Session::open(router.as_deref(), domain, registry)))?
+            .map_err(|e| to_py_err(py, e))?;
     Ok(Session { inner: session })
+}
+
+/// 进程共享的会话; 进程退出时由 [`exit`] 取走并关闭
+static SHARED: Mutex<Option<rosz_access::Session>> = Mutex::new(None);
+
+/// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`), 之后都返回同一个. 连不上抛异常, 下次调用重连.
+/// 使用方不关, 进程退出时自动关. 自定义类型用 `session.add_msg_dirs()` 追加.
+#[pyfunction]
+fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
+    static OBJECT: PyOnceLock<Py<Session>> = PyOnceLock::new();
+    OBJECT.get_or_try_init(py, || {
+        // 先释放 GIL 再等锁: 别的线程可能正持锁连接
+        let open = || -> Result<rosz_access::Session, Error> {
+            let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(session) = shared.as_ref() {
+                return Ok(session.clone());
+            }
+            let session = RUNTIME.block_on(rosz_access::connect(None))?;
+            Ok(shared.insert(session).clone())
+        };
+        let inner = detach(py, open)?.map_err(|e| to_py_err(py, e))?;
+        Py::new(py, Session { inner })
+    })
+}
+
+/// 取走共享会话 (没有, 或正在连接时为 None).
+pub(crate) fn take_shared() -> Option<rosz_access::Session> {
+    SHARED.try_lock().ok()?.take()
 }
 
 #[pyclass(module = "rosz", frozen)]
@@ -64,6 +95,12 @@ struct Session {
 
 #[pymethods]
 impl Session {
+    /// 追加 `.msg` / `.srv` 目录 (同 `connect(msg_dirs=...)`), 对之后新建的端点与订阅生效, 同名类型以后加的为准.
+    /// 任一目录失败抛 ValueError, 都不追加.
+    fn add_msg_dirs(&self, msg_dirs: Vec<String>) -> PyResult<()> {
+        self.inner.add_msg_dirs(msg_dirs).map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
     /// 当前全部有发布端的话题.
     fn topics(&self) -> Vec<Topic> {
         self.inner.topics().into_iter().map(|t| Topic { inner: t }).collect()
@@ -73,14 +110,17 @@ impl Session {
     #[pyo3(signature = (topic, timeout=2.0))]
     fn latest(&self, py: Python<'_>, topic: &str, timeout: f64) -> PyResult<Option<Message>> {
         let timeout = Duration::from_secs_f64(timeout.max(0.0));
-        let message = py.detach(|| RUNTIME.block_on(self.inner.latest(topic, timeout))).map_err(|e| to_py_err(py, e))?;
+        let (session, topic) = (self.inner.clone(), topic.to_owned());
+        let message = block_on_interruptible(py, async move { session.latest(&topic, timeout).await })?
+            .map_err(|e| to_py_err(py, e))?;
         Ok(message.map(Message::new))
     }
 
     /// 订阅若干话题, 返回可迭代的订阅流.
     fn subscribe(&self, py: Python<'_>, topics: Vec<String>) -> PyResult<Subscription> {
         let names: Vec<&str> = topics.iter().map(String::as_str).collect();
-        let subscription = py.detach(|| RUNTIME.block_on(self.inner.subscribe(&names))).map_err(|e| to_py_err(py, e))?;
+        let subscription =
+            detach(py, || RUNTIME.block_on(self.inner.subscribe(&names)))?.map_err(|e| to_py_err(py, e))?;
         Ok(Subscription { inner: Mutex::new(Some(subscription)) })
     }
 
@@ -127,8 +167,9 @@ impl Session {
     }
 
     /// 建服务端 (仿 rclpy, 无 spin): `callback(request: dict, response: dict) -> dict`, response 为零值应答.
-    /// callback 只在本服务自有的工作线程里跑 (`workers` 个, 默认 1). 失败处理见 README "服务".
-    #[pyo3(signature = (srv_type, srv_name, callback, workers=1))]
+    /// callback 只在本服务自有的线程里跑 (`workers` 个, 默认 1). 失败时回 `on_failure(error, response) -> dict` 的返回值
+    /// (response 为零值应答), 没给时回零值应答; 失败都记日志, 见 README "服务".
+    #[pyo3(signature = (srv_type, srv_name, callback, workers=1, on_failure=None))]
     fn create_service(
         &self,
         py: Python<'_>,
@@ -136,8 +177,9 @@ impl Session {
         srv_name: &str,
         callback: Py<PyAny>,
         workers: usize,
+        on_failure: Option<Py<PyAny>>,
     ) -> PyResult<service::Service> {
-        service::create_service(py, self, srv_type, srv_name, callback, workers)
+        service::create_service(py, self, srv_type, srv_name, callback, workers, on_failure)
     }
 
     /// 建通用服务客户端 (仿 rclpy): `client.wait_for_service(timeout_sec)`, `client.call(dict, timeout_sec)`.
@@ -205,11 +247,11 @@ impl Subscription {
         let deadline = timeout.map(|t| std::time::Instant::now() + Duration::from_secs_f64(t.max(0.0)));
         loop {
             let wait = deadline.map_or(SIGNAL_POLL, |d| d.saturating_duration_since(std::time::Instant::now()).min(SIGNAL_POLL));
-            let received = py.detach(|| {
+            let received = detach(py, || {
                 let mut guard = self.inner.lock().unwrap();
                 let subscription = guard.as_mut()?;
                 RUNTIME.block_on(async { tokio::time::timeout(wait, subscription.recv()).await.ok() })
-            });
+            })?;
             match received {
                 Some(Some(message)) => return Ok(Some(Message::new(message))),
                 Some(None) => return Ok(None),
@@ -339,14 +381,12 @@ impl AlignedPair {
     #[pyo3(signature = (timeout=2.0))]
     fn latest(&self, py: Python<'_>, timeout: f64) -> PyResult<Option<AlignedFrame>> {
         let timeout = Duration::from_secs_f64(timeout.max(0.0));
-        let (depth, color) = py
-            .detach(|| {
-                RUNTIME.block_on(async {
-                    let (d, c) = tokio::join!(self.session.latest(&self.depth, timeout), self.session.latest(&self.color, timeout));
-                    Ok::<_, Error>((d?, c?))
-                })
-            })
-            .map_err(|e| to_py_err(py, e))?;
+        let (session, depth, color) = (self.session.clone(), self.depth.clone(), self.color.clone());
+        let latest = async move {
+            let (d, c) = tokio::join!(session.latest(&depth, timeout), session.latest(&color, timeout));
+            Ok::<_, Error>((d?, c?))
+        };
+        let (depth, color) = block_on_interruptible(py, latest)?.map_err(|e| to_py_err(py, e))?;
         let (Some(depth), Some(color)) = (depth, color) else { return Ok(None) };
         let decoded = depth.depth().map_err(|e| e.to_string()).and_then(|d| {
             let rgb_size = color.image().map(|c| (c.width, c.height)).map_err(|e| e.to_string())?;
@@ -458,6 +498,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add("TopicNotFound", m.py().get_type::<TopicNotFound>())?;
     m.add_function(wrap_pyfunction!(connect, m)?)?;
+    m.add_function(wrap_pyfunction!(shared, m)?)?;
     m.add_class::<Session>()?;
     m.add_class::<Topic>()?;
     m.add_class::<Subscription>()?;
@@ -468,5 +509,6 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     value::register(m)?;
     publish::register(m)?;
     service::register(m)?;
+    exit::register(m)?;
     Ok(())
 }

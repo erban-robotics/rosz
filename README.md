@@ -130,22 +130,49 @@ def get_preset(request, response):           # response 为零值应答 dict (�
     return response                          # 也可返回新 dict; 须给全字段
 
 srv = rz.create_service("erban_interfaces/srv/GetPreset", "/manip/presets/get", get_preset)   # workers=1
-srv.destroy()                                # 或 with rz.create_service(...) as srv: ; 撤销并等手上的请求处理完
+srv.destroy()                                # 或 with rz.create_service(...) as srv: ; 最多等 timeout_sec=5.0 让已收到的请求处理完
 
 cli = rz.create_client("std_srvs/srv/SetBool", "/robot/enable")
 cli.wait_for_service(timeout_sec=5.0)        # 只看服务端 liveliness token; None 为一直等 (同 rclpy); 超时为 False
-cli.call({"data": True}, timeout_sec=2.0)    # 应答 dict; 超时或没有服务端为 None
+try:
+    response = cli.call({"data": True}, timeout_sec=2.0)    # 应答 dict
+except rosz.ServiceUnavailable:
+    ...                                      # 没有发出, 什么都没发生: 可以放心重试
+except rosz.CallError:                       # CallTimeout 或 ServerLost: 已发出, 结果未知, 有副作用的请求不要直接重发
+    ...
 ```
 
-- callback 只在服务自有的工作线程里跑 (默认 1 个, `workers=N` 时最多 N 个并发), 永不在 zenoh 接收线程; 进程不必 spin, 主线程照常干别的. 请求在工作线程忙时排队, 不丢.
-- 每个请求必回应答 (带回请求序号), 不用 `reply_err`: rmw_zenoh 把它当作没有应答, rclpy client 会一直等. 所以 callback 出错时 rosz 不学 rclpy (rclpy 回调抛异常时 executor 退出, 对端永远等不到应答), 而是记日志 (`logging.getLogger("rosz")`, error, 含 traceback) 并回 "失败应答":
-  - 应答类型顶层有回执字段 (类型为 `*/msg/Receipt`, 有 `uint8 code`, `string message`, `string detail_json`, 即 `erban_interfaces/msg/Receipt` 约定) 时, 以零值应答为底填回执: callback 抛异常或返回值不合定义为 `code=5` (INTERNAL_ERROR), 请求解不了为 `code=1` (INVALID_REQUEST); `message` 为错误概要, `detail_json` 为 JSON 对象 `{"error": ..., "traceback": ...}` (返回值不合定义时为 `"path"`, 出错字段路径). 其余字段为零值.
-  - 没有回执字段时回零值应答 (如 Trigger 为 `success=False, message=""`); 调用方区分不了成功与失败, 所以可能失败的服务请用 Receipt 回执 (`code == 0` 即成功, 不设 `bool success`).
-  - 业务失败 (请求合法但执行没成功) 由 callback 自己按约定填回执码返回, 不要抛异常.
-- client: 请求不合定义抛 `rosz.EncodeError`, 什么也不发. `timeout_sec=None` 同 rclpy 不设本地超时, 但查询本身最多 600 s (同 rmw_zenoh 默认 `queries_default_timeout`), 到时返回 None, 不会永远挂住; 服务不存在时查询立即结束, 返回 None. 等待中释放 GIL, 可 Ctrl-C. `service_is_ready()` 即时查.
+- callback 只在服务自有的线程里跑 (默认 1 个, `workers=N` 时最多 N 个并发), 永不在 zenoh 接收线程; 进程不必 spin, 主线程照常干别的. 请求在线程都忙时排队, 不丢. 跨服务的互斥由应用自己管.
+- 每个请求必回应答 (带回请求序号), 不用 `reply_err`: rmw_zenoh 把它当作没有应答, rclpy client 会一直等. 所以 callback 出错时 rosz 不学 rclpy (rclpy 回调抛异常时 executor 退出, 对端永远等不到应答), 而是记日志 (`logging.getLogger("rosz")`, error, 含 traceback) 并回失败应答:
+  - 默认为零值应答 (如 Trigger 为 `success=False, message=""`). 应答里怎么表示失败是各项目自己的约定, 用 `create_service(..., on_failure=fn)` 填: `fn(error, response) -> response`, 与 callback 在同样的线程里跑, `response` 为零值应答 dict. `error` 为 callback 抛出的异常 (带 traceback), 返回值不合定义时为 `rosz.EncodeError`, 请求解不了时为 `rosz.DecodeError`. `on_failure` 自己出错或返回值不合定义时另记一条日志, 回零值应答.
+  - 业务失败 (请求合法但执行没成功) 由 callback 自己填应答返回, 不要抛异常.
+- `destroy(timeout_sec=5.0)` (出 `with` 时同此) 先停收新请求, 在时限内等已收到的请求处理完, 再撤销. 到时限就撤销返回: 没开始的请求不再处理, 正在跑的 callback 不会被打断, 但其应答丢弃, rosz 的调用方得到 `ServerLost`. 在自己的 callback 里调时不等.
+- `call` 先按服务端 liveliness token 判断服务端在不在, 没有就不发. 失败都是 `rosz.CallError` 的子类:
+
+  | 异常 | 什么时候 | 请求 |
+  |---|---|---|
+  | `ServiceUnavailable` | 调用时没有服务端 (同名, 类型与 type hash 一致) | 没有发出 |
+  | `CallTimeout` | 时限内没有应答 | 已发出, 结果未知 |
+  | `ServerLost` | 调用时在的服务端在应答前全部下线 (与 router 断开也算; 留 1 s 等可能后到的应答), 或不应答就结束了请求 | 已发出, 结果未知 |
+
+  连接建立时已取得当时的全部服务端, 所以刚 `connect()` 就调不会误报 `ServiceUnavailable`. 没有 "没有服务端就等一会儿" 的参数: 依赖启动顺序的程序在初始化时调一次 `wait_for_service`. rosz 不重试.
+- `call` 的请求不合定义抛 `rosz.EncodeError`, 什么也不发; 应答解不了抛 `rosz.DecodeError` (都是 ValueError 子类). `timeout_sec` 最长 600 s, 为 `None` 时取此值 (同 rmw_zenoh 自带默认配置的 `queries_default_timeout`). 等待中释放 GIL, 可 Ctrl-C. `service_is_ready()` 即时查.
 - 服务名为相对名时补成 `/名` (根命名空间). 服务端与客户端的 token 都挂在节点 `rosz` 下.
 
-按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 预期内失败用返回值; 只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
+### 共享会话与进程退出
+
+同一进程里的多个使用方用 `rosz.shared()` 共用一个会话, 不必各自 `connect`:
+
+```python
+rz = rosz.shared()                           # 首次调用时连接 (router 取 ROSZ_ROUTER), 之后都是同一个; 连不上抛 ConnectionError, 下次再试
+rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv 目录, 对之后新建的端点与订阅生效, 同名类型以后加的为准; connect() 的会话也能用
+```
+
+共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
+
+进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback, 其调用方得到 `ServerLost`; 要等就先 `destroy()`. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
+
+按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务调用失败抛 `rosz.CallError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
 
 ## Rust
 
@@ -158,7 +185,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, HandlerError>`, 跑在服务自有的工作线程; 失败语义同 Python, 失败经 `ServiceOptions::on_failure`, 默认 `tracing` 记 warn); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (`Ok(None)` 为超时或无服务端, 应答解不了为 `Error::Decode`).
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). 追加类型目录用 `session.add_msg_dirs(目录)`, 关闭连接用 `session.close().await`.
 
 `rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg` 与 `.srv`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `rihs01(类型)` 由定义算 type hash.
 
@@ -207,7 +234,7 @@ scripts/jazzy/e2e.sh                       # 现编 wheel 与 CLI 并跑测试, 
 docker rm -f rosz-jazzy
 ```
 
-换内置 `.msg` 后用 `scripts/jazzy/golden.sh` 重新生成金样本. 采集测试的额外发布端 (晚上线, transient_local, 发布进程重启) 为 `scripts/jazzy/publish_collect.py`, 由测试经 `docker exec` 拉起; 服务测试的 rclpy 对端为 `scripts/jazzy/service.py`, 带 Receipt 回执的 erban 服务 (`messages/test/erban_interfaces`, 取自 erban-caring IDL 草案) 由测试调 `scripts/jazzy/erban_interfaces.sh` 在容器里现编 (几秒, 不进 setup.sh); schema 对照 `tests/e2e/message_schema.json` 用 `tests/e2e/gen_message_schema.py` 从 erban-caring 录制器重新生成 (用法见其开头).
+换内置 `.msg` 后用 `scripts/jazzy/golden.sh` 重新生成金样本. 采集测试的额外发布端 (晚上线, transient_local, 发布进程重启) 为 `scripts/jazzy/publish_collect.py`, 由测试经 `docker exec` 拉起; 服务测试的 rclpy 对端为 `scripts/jazzy/service.py`, 带 Receipt 回执的 erban 服务 (`messages/test/erban_interfaces`, 取自 erban-caring IDL 草案, 作为项目约定经 `on_failure` 填写的例子) 由测试调 `scripts/jazzy/erban_interfaces.sh` 在容器里现编 (几秒, 不进 setup.sh); schema 对照 `tests/e2e/message_schema.json` 用 `tests/e2e/gen_message_schema.py` 从 erban-caring 录制器重新生成 (用法见其开头).
 
 查看器前端须先构建, 产物 (`apps/view/web/dist`) 在编译 `rosz` 时编进二进制; 未构建时页面只提示先构建. 查看器协议不写自动化测试, 靠手动验收 (可用上面的 jazzy 容器发布):
 

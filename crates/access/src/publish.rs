@@ -44,7 +44,7 @@ impl QosProfile {
 impl Session {
     /// 建话题发布端并声明其 liveliness token. `type_name` 为 `包/msg/类型` (或 `包/类型`), 须在会话注册表里.
     pub async fn create_publisher(&self, type_name: &str, topic: &str, qos: QosProfile) -> Result<Publisher, Error> {
-        let registry = self.registry().clone();
+        let registry = self.registry();
         let unknown = || Error::UnknownType(type_name.into());
         let def_name = registry.get(type_name).ok_or_else(unknown)?.name.clone();
         let type_info = transport::type_info(&registry, &def_name).ok_or_else(unknown)?;

@@ -138,6 +138,7 @@ impl From<Error> for Failure {
             Error::UnknownType(_) => "unknown_type",
             Error::Encode(_) => "encode",
             Error::Decode(_) => "decode",
+            Error::Call(_) => "call",
         };
         let candidates = match &error {
             Error::UnknownTopic { candidates, .. } => candidates.clone(),
