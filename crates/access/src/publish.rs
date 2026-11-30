@@ -36,7 +36,7 @@ impl Default for QosProfile {
 }
 
 impl QosProfile {
-    fn to_transport(self) -> transport::Qos {
+    pub(crate) fn to_transport(self) -> transport::Qos {
         transport::Qos { reliable: self.reliable, transient_local: self.transient_local, depth: Some(self.depth.max(1)) }
     }
 }

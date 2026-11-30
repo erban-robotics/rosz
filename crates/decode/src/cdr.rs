@@ -13,7 +13,7 @@ use crate::value::Value;
 
 const HEADER_LEN: usize = 4;
 
-#[derive(Debug, Error, PartialEq)]
+#[derive(Clone, Debug, Error, PartialEq)]
 pub enum DecodeError {
     #[error("没有类型 {0} 的定义")]
     MissingType(String),

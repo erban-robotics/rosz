@@ -1,7 +1,18 @@
 """action 互通测试的 rclpy 对端 (jazzy 容器内).
 
-用法: python3 action.py client <包/action/类型> <action 名> '<JSON 步骤列表>'
-等 server (10 s, 没有则退出码 1) 后依次执行各步骤, 每步打印一行 "> " 加 JSON (zenoh 的日志也打到 stdout). goal 以步骤里给的名字称呼, 步骤为 [种类, 参数...]:
+用法:
+  python3 action.py server <action 名>                                         见下
+  python3 action.py client <包/action/类型> <action 名> '<JSON 步骤列表>'      见再下面
+
+server: test_msgs/action/Fibonacci, 可同时执行多个 goal. 行为由目标的 order 决定 (tests/e2e/action_server.py 与此一致):
+  < 0   拒绝
+  < 100 每算一项立即发一条 feedback, 成功
+  100   每 0.05 s 发一条 feedback, 直到被取消, 结果为 [order]
+  101   同 100, 但 3 s 后才应答接受
+  102   拒绝取消, 4 s 后成功, 结果为 [order] (只有 rclpy 能拒绝取消)
+打印 "> ready", 之后每个 goal 结束时打印一行 "> " 加 [order, 状态]. stdin 读到一行 (或 EOF) 就撤销, 正常退出, 不管在执行的 goal.
+
+client: 等 server (10 s, 没有则退出码 1) 后依次执行各步骤, 每步打印一行 "> " 加 JSON (zenoh 的日志也打到 stdout). goal 以步骤里给的名字称呼, 步骤为 [种类, 参数...]:
   ["send", 名字, 目标]            发 goal -> {"accepted", "sec"} (sec 为应答用时)
   ["feedback", 名字, 条数]        等收到这么多条 feedback -> 各条的值
   ["result", 名字, 次数]          同时取这么多次结果, 全部等到 -> 各次的 [状态, 结果]
@@ -14,11 +25,14 @@
 import importlib
 import json
 import sys
+import threading
 import time
 
 import rclpy
 from action_msgs.srv import CancelGoal
-from rclpy.action import ActionClient
+from rclpy.action import ActionClient, ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
 from rclpy.time import Time
 
 from listen import plain
@@ -84,10 +98,55 @@ class Client:
         time.sleep(sec)
 
 
-def main():
-    _, _, action_type, name, steps = sys.argv
-    rclpy.init()
-    node = rclpy.create_node("rosz_action_peer")
+def serve(node, name):
+    from test_msgs.action import Fibonacci
+
+    stopping = threading.Event()
+
+    def accept(goal):
+        if goal.order == 101:
+            time.sleep(3)
+        return GoalResponse.REJECT if goal.order < 0 else GoalResponse.ACCEPT
+
+    def cancel(handle):
+        return CancelResponse.REJECT if handle.request.order == 102 else CancelResponse.ACCEPT
+
+    def execute(handle):
+        order = handle.request.order
+        sequence = [0, 1] if order < 100 else [order]
+        if order < 100:
+            while len(sequence) < order:
+                sequence.append(sequence[-1] + sequence[-2])
+                handle.publish_feedback(Fibonacci.Feedback(sequence=sequence))
+            handle.succeed()
+        elif order == 102:
+            time.sleep(4)
+            handle.succeed()
+        else:
+            while not handle.is_cancel_requested and not stopping.is_set():
+                handle.publish_feedback(Fibonacci.Feedback(sequence=sequence))
+                time.sleep(0.05)
+            if not stopping.is_set():
+                handle.canceled()
+        print(">", json.dumps([order, handle.status]), flush=True)
+        return Fibonacci.Result(sequence=sequence)
+
+    server = ActionServer(
+        node, Fibonacci, name, execute,
+        goal_callback=accept, cancel_callback=cancel, callback_group=ReentrantCallbackGroup(),
+    )  # fmt: skip
+    executor = MultiThreadedExecutor(num_threads=8)
+    executor.add_node(node)
+    threading.Thread(target=executor.spin, daemon=True).start()
+    print("> ready", flush=True)
+    sys.stdin.readline()
+    server.destroy()
+    node.destroy_node()
+    rclpy.shutdown()
+    stopping.set()
+
+
+def run_steps(node, action_type, name, steps):
     client = Client(node, action_type, name)
     if not client.client.wait_for_server(timeout_sec=10.0):
         sys.exit(1)
@@ -95,6 +154,12 @@ def main():
         print(">", json.dumps(getattr(client, kind)(*arguments)), flush=True)
     node.destroy_node()
     rclpy.shutdown()
+
+
+def main():
+    rclpy.init()
+    node = rclpy.create_node("rosz_action_peer")
+    {"server": serve, "client": run_steps}[sys.argv[1]](node, *sys.argv[2:])
 
 
 if __name__ == "__main__":

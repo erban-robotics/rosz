@@ -1,9 +1,10 @@
 //! rosz Python 绑定 (同步接口). 消息值为类型对象 (见 [`message`]), 数值数组与图像为 numpy.
 //!
 //! 取消息的预期内失败用返回值: 超时为 None, 解不了的消息 `value` 为 None 且 `error` 为原因.
-//! 服务调用失败抛 `CallError` 的子类, 查不到变换抛 `TransformError` 的子类; 程序错误 (话题不存在, 用法不对) 与连接失败也抛异常.
+//! 服务与 action 调用失败抛 `CallError` 的子类, 查不到变换抛 `TransformError` 的子类; 程序错误 (话题不存在, 用法不对) 与连接失败也抛异常.
 
 mod action;
+mod action_client;
 mod cache;
 mod callback;
 mod collect;
@@ -222,6 +223,17 @@ impl Session {
         on_failure: Option<Py<PyAny>>,
     ) -> PyResult<action::ActionServer> {
         action::create_server(py, self, action_type, action_name, handler, accept, result_timeout_sec, on_failure)
+    }
+
+    /// 建 action client (仿 rclpy, 无 spin): 阻塞的 `client.call(goal, timeout_sec, feedback)`, 或拿句柄的
+    /// `client.send_goal(goal, feedback, done)`. 取消与失败的语义见 README "action client".
+    fn create_action_client(
+        &self,
+        py: Python<'_>,
+        action_type: &str,
+        action_name: &str,
+    ) -> PyResult<action_client::ActionClient> {
+        action_client::create_client(py, self, action_type, action_name)
     }
 
     /// 本会话的 TF 缓存: 首次调用时订阅 `/tf` 与 `/tf_static`, 此后一直收, 再调用得到同一份. 查询用 `tf().lookup(...)`.
@@ -516,6 +528,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     publish::register(m)?;
     service::register(m)?;
     action::register(m)?;
+    action_client::register(m)?;
     tf::register(m)?;
     cache::register(m)?;
     exit::register(m)?;

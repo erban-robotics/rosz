@@ -2,8 +2,8 @@
 //!
 //! 对外 API: [`connect`], [`Session::topics`], [`Session::latest`], [`Session::subscribe`], [`Session::create_publisher`],
 //! [`Session::collect`], [`Session::create_service`], [`Session::create_client`], [`Session::create_action_server`],
-//! [`Session::tf`], [`Session::cache`].
-//! 取消息的预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误); 服务调用的失败为 [`CallError`],
+//! [`Session::create_action_client`], [`Session::tf`], [`Session::cache`].
+//! 取消息的预期内失败用返回值 (超时为 `None`, 解不了的消息 [`Message::value`] 返回错误); 服务与 action 调用的失败为 [`CallError`],
 //! 查不到变换为 [`TransformError`].
 
 mod action;
@@ -23,7 +23,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub use action::{
-    AcceptCallback, ActionHandler, ActionServer, ActionServerOptions, CancelHook, GoalId, GoalStatus, Outcome,
+    AcceptCallback, ActionClient, ActionHandler, ActionServer, ActionServerOptions, CANCEL_TIMEOUT, CancelHook,
+    CancelOutcome, DoneCallback, FeedbackCallback, GoalCallbacks, GoalHandle, GoalId, GoalStatus, Outcome,
     ServerGoalHandle,
 };
 pub use cache::Cache;

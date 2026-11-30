@@ -2,13 +2,18 @@
 //! `<action>/_action/<端点>`. 派生类型由 `.action` 得出 (见 [`rosz_decode::action`]), 取消服务与状态话题各 action 共用.
 //!
 //! 本模块是两端共用的协议部分: 类型, 端点名, QoS, 协议值与 GoalInfo 的编解码.
-//! [`server`] 是 server 的收发与线程, [`goals`] 是其中不碰 I/O 的规则 (状态机, 取消选择, 结果保留).
+//! [`server`] 是 server 的收发与线程, [`goals`] 是其中不碰 I/O 的规则 (状态机, 取消选择, 结果保留). [`client`] 是 client.
 
+mod client;
 mod goals;
 mod server;
 
 use std::borrow::Cow;
 
+pub use client::{
+    ActionClient, CANCEL_TIMEOUT, CancelOutcome, DoneCallback, FeedbackCallback, GoalCallbacks, GoalHandle,
+};
+use rosz_decode::EncodeError;
 pub use server::{
     AcceptCallback, ActionHandler, ActionServer, ActionServerOptions, CancelHook, Outcome, ServerGoalHandle,
 };
@@ -30,7 +35,7 @@ pub type GoalId = [u8; 16];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(i8)]
 pub enum GoalStatus {
-    /// 没有这个 goal, 只出现在 GetResult 的应答里
+    /// 没有这个 goal, 线上只出现在 GetResult 的应答里; client 也用它表示不知道, 见 [`GoalHandle::status`]
     Unknown = 0,
     Accepted = 1,
     Executing = 2,
@@ -43,6 +48,21 @@ pub enum GoalStatus {
 impl GoalStatus {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Succeeded | Self::Canceled | Self::Aborted)
+    }
+
+    /// 协议值转状态, 不认识的为 None.
+    fn from_value(value: &Value) -> Option<GoalStatus> {
+        let value = value.as_i64()?;
+        let all = [
+            Self::Unknown,
+            Self::Accepted,
+            Self::Executing,
+            Self::Canceling,
+            Self::Succeeded,
+            Self::Canceled,
+            Self::Aborted,
+        ];
+        all.into_iter().find(|status| *status as i64 == value)
     }
 }
 
@@ -125,4 +145,15 @@ pub(crate) fn time_value(ns: i64) -> Value<'static> {
 
 pub(crate) fn message<'a, const N: usize>(fields: [(&str, Value<'a>); N]) -> Value<'a> {
     Value::Message(fields.into_iter().map(|(name, value)| (name.into(), value)).collect())
+}
+
+/// 编码错误的路径去掉外层字段 `outer`: 那一层是 rosz 包的, 使用方给的值从它之下起.
+pub(crate) fn inner_error(error: EncodeError, outer: &str) -> EncodeError {
+    match error {
+        EncodeError::Field { path, reason } => {
+            let inner = path.strip_prefix(outer).map(|rest| rest.trim_start_matches('.').to_owned());
+            EncodeError::Field { path: inner.unwrap_or(path), reason }
+        }
+        missing => missing,
+    }
 }
