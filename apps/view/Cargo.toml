@@ -8,9 +8,10 @@ repository.workspace = true
 
 [dependencies]
 rosz-access.workspace = true
-rosz-decode.workspace = true
+rosz-decode = { workspace = true, features = ["json"] }
 tokio = { workspace = true, features = ["net", "process", "signal"] }
-serde_json.workspace = true
+# 写操作里的浮点数逐位准确
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "ws"] }
 # 调小 WebSocket 连接的内核发送缓冲, 使发送背压 (见 src/outbox.rs) 看得到前端读得慢

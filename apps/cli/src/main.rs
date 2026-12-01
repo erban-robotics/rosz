@@ -24,8 +24,9 @@ use serde_json::json;
     name = "rosz",
     version,
     about = "不装 ROS 查看 ROS 2 (rmw_zenoh) 话题, 调服务与 action",
-    after_help = "只读: topics, echo, snapshot, stats, collect, view.\n\
+    after_help = "只读: topics, echo, snapshot, stats, collect.\n\
         会写: call, send-goal. 机器人可能因此动起来, 没有确认步骤, 能不能执行由 server 把关.\n\
+        view 的页面上能看, 也能发布, 调服务与发 goal, 每次操作在页面上确认.\n\
         退出码: 0 成功; 1 失败; 2 用法错 (参数或 JSON 有错, 请求或 goal 不合定义, 没有类型的定义等), 什么都没发."
 )]
 struct Cli {
@@ -129,7 +130,7 @@ enum Command {
     },
     /// 查看器: 以浏览器独立窗口打开 (话题树 + 图像面板), 关窗即退出
     View {
-        /// 监听地址 (IP). 默认只有本机能打开; 给局域网地址 (0.0.0.0 为全部) 则能连到它的人都能打开. 没有登录, 目前只读
+        /// 监听地址 (IP). 默认只有本机能打开; 给局域网地址 (0.0.0.0 为全部) 则能连到它的人都能打开和操作. 没有登录
         #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
         listen: IpAddr,
         /// 监听端口 (默认 7450, 被占用时随机)

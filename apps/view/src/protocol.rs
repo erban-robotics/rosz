@@ -3,7 +3,7 @@
 //! - 服务端文本帧: `serverInfo` (连接时, `metadata.startTime` 为后端时钟的会话零点纳秒, `layout` 为 `--layout`
 //!   文件的内容, 没给为 null), `advertise` (连接时全部通道, 之后话题上线增量), `unadvertise` (话题下线), `status` (订阅失败等)
 //! - 定时发 ping, 对方失联即断开并撤掉它的订阅 (见 [`PEER_TIMEOUT`])
-//! - 客户端文本帧: `subscribe` / `unsubscribe`
+//! - 客户端文本帧: `subscribe` / `unsubscribe`, 以及写操作的请求 (与其回应见 [`crate::operate`])
 //! - 服务端二进制帧 (MessageData): `u8 0x01` + `u32 订阅号` + `u64 后端 PC 时钟接收时间纳秒` + 原始 CDR (含 4 字节封装头), 小端.
 //!   后端不解码
 //!
@@ -23,6 +23,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::operate::{self, Operations, Operator};
 use crate::outbox::{Outbox, Outgoing};
 
 pub const SUBPROTOCOL: &str = "foxglove.websocket.v1";
@@ -62,16 +63,18 @@ pub struct Hub {
     session: Session,
     /// 首次打开的默认布局, 原样发给前端
     layout: Option<Json>,
+    operations: Arc<Operations>,
     catalog: Mutex<Catalog>,
     events: broadcast::Sender<CatalogEvent>,
     connections: watch::Sender<usize>,
 }
 
 impl Hub {
-    pub fn new(session: Session, layout: Option<Json>) -> Arc<Hub> {
+    pub fn new(session: Session, layout: Option<Json>, operations: Arc<Operations>) -> Arc<Hub> {
         let hub = Arc::new(Hub {
             session,
             layout,
+            operations,
             catalog: Mutex::default(),
             events: broadcast::channel(64).0,
             connections: watch::Sender::new(0),
@@ -145,7 +148,9 @@ impl Hub {
             "layout": self.layout,
         });
         let outbox = Arc::new(Outbox::default());
-        let mut connection = Connection { hub: self.clone(), outbox: outbox.clone(), subscriptions: HashMap::new() };
+        let (operator, mut replies) = self.operations.connect();
+        let mut connection =
+            Connection { hub: self.clone(), outbox: outbox.clone(), subscriptions: HashMap::new(), operator };
         let mut ok =
             send(&mut socket, WsMessage::Text(text(&info))).await && send(&mut socket, WsMessage::Text(hello)).await;
         let mut ping = tokio::time::interval(PING_INTERVAL);
@@ -192,6 +197,9 @@ impl Hub {
                     }
                     Err(broadcast::error::RecvError::Closed) => false,
                 },
+                Some(reply) = replies.recv() => {
+                    send(&mut socket, WsMessage::Text(text(&reply))).await
+                }
                 outgoing = outbox.next() => match outgoing {
                     Outgoing::Dropped(status) => send(&mut socket, WsMessage::Text(text(&status))).await,
                     Outgoing::Frame(frame) => {
@@ -231,6 +239,7 @@ struct Connection {
     hub: Arc<Hub>,
     outbox: Arc<Outbox>,
     subscriptions: HashMap<u32, JoinHandle<()>>,
+    operator: Operator,
 }
 
 impl Drop for Connection {
@@ -242,7 +251,7 @@ impl Drop for Connection {
 }
 
 impl Connection {
-    /// 处理一条客户端控制帧; 需要告知客户端时返回 status 帧.
+    /// 处理一条客户端控制帧; 需要当场告知客户端时返回要发的帧.
     async fn handle(&mut self, body: &str) -> Option<Json> {
         let request: Json = serde_json::from_str(body).ok()?;
         match request["op"].as_str()? {
@@ -264,6 +273,10 @@ impl Connection {
                     self.outbox.close(id);
                 }
                 None
+            }
+            op if operate::is_operation(op) => {
+                let op = op.to_owned();
+                self.operator.handle(&op, request)
             }
             _ => None,
         }

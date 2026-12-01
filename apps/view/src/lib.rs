@@ -1,14 +1,16 @@
 //! `rosz view`: 本机起 HTTP + WebSocket 服务 (嵌入的前端 + `foxglove.websocket.v1` 子集, 见 [`protocol`]),
 //! 以浏览器独立窗口打开, 关窗即退出. 后端只转原始 CDR, 解码与渲染在前端 (rosz-ui + rosz-wasm).
-//! 服务没有登录, 能连上的人都能看全部话题; 目前只读 (不发布, 不调服务). 默认只听 127.0.0.1, 请求来源检查见 [`access`].
+//! 服务没有登录, 能连上的人都能看全部话题, 也能发布, 调服务与发 goal (见 [`operate`]). 默认只听 127.0.0.1, 请求来源检查见 [`access`].
 //!
 //! 退出判定 (先到者): Chromium `--app` 子进程退出且已无连接; 或曾有连接而现在全断超过 [`DISCONNECT_GRACE`];
 //! 或 Ctrl+C. 子进程在首个连接前就退出 (同一配置目录已有实例, 窗口归了它) 时不算关窗, 只看 WebSocket;
 //! 此时 (以及退回 `xdg-open` 时) 若 [`FIRST_CONNECT_TIMEOUT`] 内一直没有连接, 提示后退出.
 //! 不开窗口 ([`Options::open`] 为 false) 时只认 Ctrl+C, 连接全断也不退出, 可以常驻.
+//! SIGTERM 与 SIGHUP 同 Ctrl+C, 不论怎么退出都先取消页面发的 goal.
 
 mod access;
 mod browser;
+mod operate;
 mod outbox;
 mod protocol;
 
@@ -29,8 +31,10 @@ use rosz_access::Session;
 use rust_embed::RustEmbed;
 use thiserror::Error;
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 
 use crate::browser::AppWindow;
+use crate::operate::Operations;
 use crate::protocol::{Hub, SUBPROTOCOL};
 
 /// 默认端口: 固定端口使页面同源, 浏览器的本地存储 (布局记忆) 跨次保留; 被占用时退回随机端口
@@ -81,9 +85,10 @@ pub async fn run(session: Session, options: Options) -> Result<(), Error> {
     let address = listener.local_addr().map_err(Error::Serve)?;
     let url = page_url(address);
     if !address.ip().is_loopback() {
-        eprintln!("注意: 监听 {address}, 能连到这个地址的人都能打开, 没有登录 (目前只能看, 不能发布)");
+        eprintln!("注意: 监听 {address}, 能连到这个地址的人都能打开和操作, 没有登录");
     }
-    let hub = Hub::new(session, layout);
+    let operations = Operations::new(session.clone());
+    let hub = Hub::new(session, layout, operations.clone());
     tokio::spawn(hub.clone().discover());
     let mut connections = hub.connections();
     let app = Router::new()
@@ -119,7 +124,7 @@ pub async fn run(session: Session, options: Options) -> Result<(), Error> {
     let mut unwatched_since = (options.open && window.is_none()).then(tokio::time::Instant::now);
     let mut idle_since: Option<tokio::time::Instant> = None;
     let mut ticker = tokio::time::interval(POLL_INTERVAL);
-    let mut interrupt = std::pin::pin!(tokio::signal::ctrl_c());
+    let mut interrupt = std::pin::pin!(stop_signal());
     let mut interrupted = false;
     loop {
         tokio::select! {
@@ -165,6 +170,7 @@ pub async fn run(session: Session, options: Options) -> Result<(), Error> {
             break;
         }
     }
+    operations.shut_down().await;
     // Ctrl+C 时窗口一并关掉. 关窗退出时子进程还在, 说明同一配置目录里另一个查看器的窗口还开着 (浏览器主进程归本进程拉起), 不动它
     if let Some(mut child) = window
         && interrupted
@@ -181,6 +187,19 @@ pub async fn run(session: Session, options: Options) -> Result<(), Error> {
     }
     server.abort();
     Ok(())
+}
+
+/// 等到让它退出的信号: Ctrl+C, SIGTERM 或 SIGHUP (后两个默认会直接杀死进程, 来不及取消 goal).
+async fn stop_signal() {
+    let wait = async |kind| match signal(kind) {
+        Ok(mut signal) => drop(signal.recv().await),
+        Err(_) => std::future::pending().await,
+    };
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => {}
+        () = wait(SignalKind::terminate()) => {}
+        () = wait(SignalKind::hangup()) => {}
+    }
 }
 
 fn read_layout(path: PathBuf) -> Result<serde_json::Value, Error> {
