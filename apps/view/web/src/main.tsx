@@ -4,6 +4,7 @@
  * 视图的按钮, 点行等于点其中亮边的 (见 targets.tsx), 其中路径, 多边形与位姿可再点 "数值" 加进消息树面板;
  * 点其余话题加进消息树面板. 消息树面板里能解的话题另在曲线区列出数值字段.
  * 面板要看哪些话题, 适配器就订阅哪些 (见 layout.ts, adapter.ts). Ctrl+K 按名或类型搜话题 (见 search.tsx).
+ * 顶上一行是操作工具 (点选目标与初始位姿, 调服务与动作), 用到时右侧出操作栏 (见 operate.tsx).
  * 面板排布与曲线所选字段本机记住. 处理不过来丢了小消息或 MarkerArray 时顶上提示累计条数 (见 drops.ts).
  */
 import { Component, type ReactNode, StrictMode, useEffect, useMemo, useState } from 'react'
@@ -32,6 +33,8 @@ import {
   useLayoutEpoch,
   useSceneTargets,
 } from './layout'
+import { OperationBar, OperationPanel, usePicking } from './operate'
+import { PICK_TOOLS } from './poses'
 import { defaultTarget } from './scene'
 import { TopicSearch } from './search'
 import { applyStartupLayout } from './startup'
@@ -77,8 +80,10 @@ class PanelBoundary extends Component<{ resetKey: string; children: ReactNode },
   }
 }
 
+const DEFAULT_PICK_TOPICS = { goal: PICK_TOOLS.goal.topic, initialPose: PICK_TOOLS.initialPose.topic }
+
 function Workspace({ viewer }: { viewer: Viewer }) {
-  const { dataSource } = viewer
+  const { dataSource, operations } = viewer
   const epoch = useLayoutEpoch()
   const playback: Playback = useLivePlayback(dataSource)
   const catalog = useCatalog(dataSource.state)
@@ -92,6 +97,9 @@ function Workspace({ viewer }: { viewer: Viewer }) {
   }, [canPickImages, dataSource])
   const focus = useFocus()
   const targets = useSceneTargets(catalog, focus)
+  const mapView = targets.find((target) => target.isTopView && target.isVisible)?.id
+  const [pickTopics, setPickTopics] = useState(DEFAULT_PICK_TOPICS)
+  const posePicking = usePicking(operations, mapView, pickTopics)
   const selected = useMemo(
     () => [...bound.images, ...bound.messages, ...targets.flatMap((target) => target.topics)],
     [bound.images, bound.messages, targets],
@@ -131,6 +139,7 @@ function Workspace({ viewer }: { viewer: Viewer }) {
     <>
       <DropNotice viewer={viewer} />
       <TopicSearch catalog={catalog} selected={selected} onPick={pick} renderAction={renderAction} />
+      <OperationBar operations={operations} />
       <div className="flex min-h-0 flex-1 gap-2 p-2">
         <div className="flex w-96 shrink-0 flex-col gap-1">
           <p className="text-xs text-muted-foreground">点话题加进面板, 再点移出 · Ctrl+K 搜索</p>
@@ -153,6 +162,7 @@ function Workspace({ viewer }: { viewer: Viewer }) {
                 scope={LAYOUT_SCOPE}
                 layout={DEFAULT_LAYOUT}
                 focus={focus}
+                posePicking={posePicking}
               />
             </PanelBoundary>
           </div>
@@ -162,6 +172,12 @@ function Workspace({ viewer }: { viewer: Viewer }) {
             </div>
           )}
         </div>
+        <OperationPanel
+          operations={operations}
+          hasMap={mapView !== undefined}
+          topics={pickTopics}
+          onTopicsChange={setPickTopics}
+        />
       </div>
     </>
   )

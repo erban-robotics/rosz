@@ -29,5 +29,5 @@ jobs:
       - run: npm ci
       - run: npm run check -w @erban-robotics/rosz-ui
       - run: npm run build -w @erban-robotics/rosz-ui
-      - run: node --test apps/view/web/test/layout.test.ts
+      - run: node --test apps/view/web/test/*.test.ts
       - run: npm run build -w rosz-view-web

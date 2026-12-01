@@ -10,6 +10,7 @@
  * - 例外是栅格与 MarkerArray: 后一条接着前一条改, 不能只画最新一条, 所以收到即解, 合并后写进通道 (页面在后台不画时也不漏).
  *   订了栅格就一并订它的增量话题 (`<栅格话题>_updates`), 增量合进栅格通道. 重新订阅时从头累积.
  *   MarkerArray 解得慢, 排队限着速解 (见 paced.ts), 处理不过来丢的条数计入丢帧提示
+ * - 写操作 (见 operations.ts) 走同一连接, 回应交给它
  */
 import {
   type ChannelInfo,
@@ -31,6 +32,7 @@ import {
   secondsAt,
 } from '@erban-robotics/rosz-ui'
 import { createDropTally, type DropTally } from './drops'
+import { createOperations, type Operations } from './operations'
 import { createPacedQueue } from './paced'
 import { COMPRESSED_IMAGE, type Converted, fromCompressed, fromRaw, isImageType, roleOf } from './images'
 
@@ -58,7 +60,7 @@ type Decoded = { tree: Record<string, unknown> }
 export type ConnectionStatus = 'connecting' | 'open' | 'closed'
 
 /** `layout` 为后端 `--layout` 文件的内容, 没给为 null */
-export type Viewer = { dataSource: DataSource; drops: DropTally; layout: unknown }
+export type Viewer = { dataSource: DataSource; drops: DropTally; operations: Operations; layout: unknown }
 
 /**
  * 通道目录的一项: id 用话题名 (同名话题换类型时后端给新通道号, 目录里覆盖同一项). `role` 为首帧定的图像角色,
@@ -142,6 +144,8 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
     if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message))
   }
 
+  const operations = createOperations(send)
+
   // 栅格通道的增量通道号; 不是栅格或没有增量话题为 undefined
   const updatesOf = (id: number) => {
     const channel = channels.get(id)
@@ -189,7 +193,7 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
       case 'serverInfo': {
         const metadata = (message.metadata ?? {}) as { startTime?: string }
         zero = BigInt(metadata.startTime ?? '0')
-        onReady({ dataSource: { state, zero }, drops, layout: message.layout ?? null })
+        onReady({ dataSource: { state, zero }, drops, operations, layout: message.layout ?? null })
         break
       }
       case 'advertise': {
@@ -236,6 +240,8 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
         } else console.warn(`后端: ${message.message as string}`)
         break
       }
+      default:
+        operations.receive(message)
     }
   }
 
@@ -348,7 +354,10 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
   }
 
   socket.onopen = () => onStatus('open')
-  socket.onclose = () => onStatus('closed')
+  socket.onclose = () => {
+    operations.disconnect()
+    onStatus('closed')
+  }
   socket.onmessage = (event) => {
     if (typeof event.data === 'string') onControl(JSON.parse(event.data))
     else onData(event.data as ArrayBuffer)
