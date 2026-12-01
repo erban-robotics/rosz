@@ -1,5 +1,6 @@
 // 取景用的包围盒 (依赖three, 只在3D场景分块里用). 只在取景时算一次, 样本与点都抽着算, 大点云也不全量遍历
 import * as THREE from 'three'
+import { poseMatrix } from './placement'
 import { type SceneLayer } from './scene-layers'
 import type { FrameResolver } from './tf-tree'
 import { type TcpTrack, trackBounds } from './trajectory'
@@ -42,6 +43,20 @@ export function sceneBounds(tracks: TcpTrack[], layers: SceneLayer[], frames: Fr
         if (!matrix) continue
         const step = Math.max(1, Math.ceil(positions.length / 3 / MAX_BOUND_POINTS)) * 3
         for (let at = 0; at + 2 < positions.length; at += step) add(positions[at], positions[at + 1], positions[at + 2], matrix)
+      } else if ('grid' in sample) {
+        const { frame, origin, resolution, width, height } = sample.grid
+        const base = frames.matrixOf(frame)
+        if (!base) continue
+        const matrix = base.clone().multiply(poseMatrix(origin.position, origin.orientation))
+        for (const x of [0, width * resolution]) for (const y of [0, height * resolution]) add(x, y, 0, matrix)
+      } else if ('shapes' in sample) {
+        for (const shape of spread(sample.shapes.shapes, MAX_BOUND_POINTS)) {
+          const base = frames.matrixOf(shape.frame)
+          if (!base) continue
+          const matrix = base.clone().multiply(poseMatrix(shape.position, shape.orientation))
+          if (shape.kind === 'line') for (const point of spread(shape.points, MAX_BOUND_SAMPLES)) add(...point, matrix)
+          else add(0, 0, 0, matrix)
+        }
       } else if (layer.kind === 'pose') {
         const matrix = frames.matrixOf(layer.frame)
         if (matrix) add(...sample.position, matrix)

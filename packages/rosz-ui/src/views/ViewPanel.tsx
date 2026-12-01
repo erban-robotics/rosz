@@ -24,17 +24,19 @@ function ofKind(channels: ChannelInfo[], kind: ChannelInfo['kind']) {
 
 type Scene3dView = Extract<ViewSpec, { type: 'scene3d' }>
 
-// 3D场景: 基座标系与同步视角的切换经`updateView`存本地
+// 3D场景: 基座标系, 同步视角与转正角度的调整经`updateView`存本地
 function Scene3dContent({
   viewId,
   view,
   channels,
   isActive,
+  isFocused,
 }: {
   viewId: string
   view: Scene3dView
   channels: ChannelInfo[]
   isActive: boolean
+  isFocused: boolean
 }) {
   const { playback, updateView } = useViewComposition()
   return (
@@ -42,10 +44,15 @@ function Scene3dContent({
       channels={channels}
       clock={playback.clock}
       isActive={isActive}
-      frame={view.frame}
+      frame={view.frameFallback ? undefined : view.frame}
+      defaultFrame={view.frameFallback ? view.frame : undefined}
       onFrameChange={(frame) => updateView(viewId, (current) => ({ ...current, frame }) as ViewSpec)}
       syncCamera={view.syncCamera ?? false}
       onSyncCameraChange={(syncCamera) => updateView(viewId, (current) => ({ ...current, syncCamera }) as ViewSpec)}
+      projection={view.projection}
+      rotation={view.rotation ?? 0}
+      onRotationChange={(rotation) => updateView(viewId, (current) => ({ ...current, rotation }) as ViewSpec)}
+      isFocused={isFocused}
     />
   )
 }
@@ -165,14 +172,17 @@ function MissingLayers({ view }: { view: ViewSpec }) {
 /**
  * 一个视图面板 (Workspace的tab内容): 按视图类型画内容, 顶上一行图层开关. 视图要的图层镜次一个都没有时显示缺层空状态.
  * 面板自带`region`与视图标题作可访问名. tab未选中, 所在tabset折叠或被最大化的tabset盖住时, 3D场景暂停重画.
+ * 专注模式 (`focus`) 下图层换成给出的绑定, 视图表不动, 图层开关收起 (开关的是视图自己的绑定).
  * 新视图类型: 先在`catalog.ts`加schema, 再在这里的`switch`加一支内容组件.
  */
 export function ViewPanel({ viewId }: { viewId: string }) {
-  const { views } = useViewComposition()
+  const { views, focus } = useViewComposition()
   const { state } = useDataSource()
   const catalog = useCatalog(state)
   const isVisible = useParentTabState()?.isVisible ?? true
-  const view = views[viewId] as ViewSpec | undefined
+  const stored = views[viewId] as ViewSpec | undefined
+  const focused = stored?.type === 'scene3d' ? focus?.[viewId] : undefined
+  const view = useMemo(() => (stored && focused ? ({ ...stored, layers: focused } as ViewSpec) : stored), [stored, focused])
   // 通道随视图与目录不变时保持同一引用, 别的视图改动 (加面板, 开关别处图层) 不让3D场景重建
   const channels = useMemo(() => (view ? visibleChannels(view, catalog) : []), [view, catalog])
   if (!view)
@@ -182,14 +192,18 @@ export function ViewPanel({ viewId }: { viewId: string }) {
       </section>
     )
 
-  const hasAnyChannel = resolveBindings(view, catalog).some((resolved) => resolved.channels.length > 0)
+  // 俯视地图没有通道时也留着: 通道暂时下线或专注模式换图层时不丢视角
+  const isTopView = view.type === 'scene3d' && view.projection === 'top'
+  const hasAnyChannel = isTopView || resolveBindings(view, catalog).some((resolved) => resolved.channels.length > 0)
   let content: ReactNode
   switch (view.type) {
     case 'image':
       content = <ImageView channels={channels} isActive={isVisible} />
       break
     case 'scene3d':
-      content = <Scene3dContent viewId={viewId} view={view} channels={channels} isActive={isVisible} />
+      content = (
+        <Scene3dContent viewId={viewId} view={view} channels={channels} isActive={isVisible} isFocused={focused !== undefined} />
+      )
       break
     case 'series':
       content = <SeriesContent channels={channels} />
@@ -203,7 +217,19 @@ export function ViewPanel({ viewId }: { viewId: string }) {
   }
   return (
     <section aria-label={viewTitle(view)} className="absolute inset-0 flex min-h-0 flex-col gap-1 bg-surface-1 p-1">
-      <LayerBar viewId={viewId} view={view} catalog={catalog} />
+      {focused && stored ? (
+        // 图层开关藏起但仍占位: 画布大小不变, 进出专注模式画面不跳
+        <div className="relative shrink-0">
+          <div className="invisible">
+            <LayerBar viewId={viewId} view={stored} catalog={catalog} />
+          </div>
+          <p className="absolute inset-0 truncate px-1 text-xs text-foreground-secondary">
+            专注模式: {focused.map(describeBinding).join(', ')}
+          </p>
+        </div>
+      ) : (
+        <LayerBar viewId={viewId} view={view} catalog={catalog} />
+      )}
       <div className="relative min-h-0 flex-1">
         {hasAnyChannel ? content : <MissingLayers view={view} />}
         {hasAnyChannel && (view.type === 'image' || view.type === 'scene3d') && <HoverTimeBadge />}

@@ -35,6 +35,9 @@ const viewCommon = {
   title: z.string().min(1).optional().describe('面板标题; 不写取视图类型名'),
 }
 
+// `drawable`与`map`按通道画成什么选 (见`scene-layers.ts`), 不是通道自身的绑定种类, 一个通道可同时合于这两种与自身的种类
+const SCENE_LAYER_KINDS = ['series', 'transform', 'pose', 'point_cloud', 'keypoints_3d', 'drawable', 'map'] as const
+
 export const Scene3dViewSchema = z
   .object({
     type: z.literal('scene3d'),
@@ -44,12 +47,28 @@ export const Scene3dViewSchema = z
       .min(1)
       .optional()
       .describe('基座标系名, 对应图层属性`frame` (序列声明的坐标系); 不在此坐标系的图层不画并标出. 不写取首个声明了坐标系的图层; 人的临时切换只存本地'),
-    syncCamera: z.boolean().optional().describe('是否与其他开了同步的3D场景共用视角, 缺省不同步; 人的开关只存本地'),
+    frameFallback: z
+      .boolean()
+      .optional()
+      .describe('为true时`frame`只是优先用的: 它还没出现 (实时的TF还没收到) 时自动选基座标系. 缺省只用`frame`'),
+    projection: z
+      .enum(['perspective', 'top'])
+      .optional()
+      .describe('`perspective` (缺省): 可环绕的透视视角. `top`: 俯视地图, 沿基座标系z轴往下看的正交视角, 只能平移, 缩放与绕竖直轴转'),
+    rotation: z
+      .number()
+      .optional()
+      .describe('俯视地图在屏幕上逆时针转过的角度 (度), 只转显示不改数据, 缺省0; 人的调整只存本地. 透视视角不用'),
+    syncCamera: z
+      .boolean()
+      .optional()
+      .describe('是否与其他开了同步的3D场景共用视角, 缺省不同步; 人的开关只存本地. 俯视地图不参与'),
     layers: z
-      .array(layerBinding(['series', 'transform', 'pose', 'point_cloud', 'keypoints_3d']))
+      .array(layerBinding(SCENE_LAYER_KINDS))
       .min(1)
       .describe(
-        '叠放的图层: 末端位置序列画成轨迹, 坐标变换 (TF) 与位姿画成坐标轴, 点云与3D关键点画成点; 都按播放时刻取当时或之前最近的一条, 只画在基座标系里的',
+        '叠放的图层: 末端位置序列画成轨迹, 坐标变换 (TF) 与位姿画成坐标轴, 点云与3D关键点画成点; 都按播放时刻取当时或之前最近的一条, 只画在基座标系里的. ' +
+          '另有两种按范围选的: `drawable`为3D场景能画的任意通道 (也含栅格, 路径, 多边形, Marker等, 一般配`name`按名选一个), `map`为其中地图相关的 (栅格, 路径, 多边形, 位姿)',
       ),
   })
   .strict()
@@ -118,6 +137,8 @@ export type LayerBinding = {
     | 'pose'
     | 'point_cloud'
     | 'keypoints_3d'
+    | 'drawable'
+    | 'map'
     | 'message'
     | 'other'
   role?: string
@@ -136,7 +157,7 @@ export const VIEW_TYPE_LABELS: Record<ViewType, string> = {
 
 // 各视图类型可叠的图层种类, 与schema里的`kind`枚举一致
 export const VIEW_LAYER_KINDS: Record<ViewType, readonly LayerBinding['kind'][]> = {
-  scene3d: ['series', 'transform', 'pose', 'point_cloud', 'keypoints_3d'],
+  scene3d: SCENE_LAYER_KINDS,
   image: ['image_stream', 'segmentation', 'keypoints_2d'],
   series: ['series'],
   events: ['events'],

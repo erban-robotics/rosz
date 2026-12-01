@@ -45,7 +45,7 @@ import {
   viewTitle,
 } from './layout-model'
 import { axisTimeline } from './axis-timeline'
-import { ViewCompositionContext } from './view-context'
+import { ViewCompositionContext, type ViewFocus } from './view-context'
 import { ViewPanel } from './ViewPanel'
 
 // 分割线, tab, 拖放提示的样式在index.css的"视图区"一段, 按Workspace的data属性写
@@ -181,6 +181,7 @@ export function ViewComposition({
   onSetDefault,
   isLoading = false,
   error = null,
+  focus,
 }: {
   dataSource: DataSource
   playback: Playback
@@ -193,6 +194,8 @@ export function ViewComposition({
   // 适配器在取通道目录时为true, 取失败时给error
   isLoading?: boolean
   error?: Error | null
+  // 专注模式: 给出的3D场景视图 (含俯视地图) 暂时只显示这些绑定选中的通道 (可以是它原来没选的), 撤掉即恢复. 由调用方持有, 不写进视图表与本地存储
+  focus?: ViewFocus
 }) {
   const isLive = dataSource.state.mode() === 'live'
   const catalog = useCatalog(dataSource.state)
@@ -270,7 +273,12 @@ export function ViewComposition({
     if (!workspace) return
     const previous = currentViews()
     const id = uniqueViewId(type, previous)
-    const view = createView(type, catalog)
+    const created = createView(type, catalog)
+    // 已有同名的视图时标题带上序号, tab上分得清
+    const titles = Object.values(previous).map(viewTitle)
+    let index = 1
+    while (titles.includes(index === 1 ? viewTitle(created) : `${viewTitle(created)} ${index}`)) index += 1
+    const view = index === 1 ? created : { ...created, title: `${viewTitle(created)} ${index}` }
     // 先存视图表, tab挂上时即能取到; 布局变化随后由onModelChanged存下
     save({ ...previous, [id]: view }, currentLayout())
     workspace.addTab({ id, title: viewTitle(view), data: null })
@@ -289,8 +297,8 @@ export function ViewComposition({
   }
 
   const context = useMemo(
-    () => ({ timeline, playback, views, setBindingVisible, updateView }),
-    [timeline, playback, views, setBindingVisible, updateView],
+    () => ({ timeline, playback, views, setBindingVisible, updateView, focus }),
+    [timeline, playback, views, setBindingVisible, updateView, focus],
   )
 
   if (error) return <FailureAlert title="数据加载失败" error={error} />

@@ -1,7 +1,8 @@
 //! 查看器后端协议: `foxglove.websocket.v1` 的所需子集.
 //!
-//! - 服务端文本帧: `serverInfo` (连接时, `metadata.startTime` 为后端时钟的会话零点纳秒), `advertise` (连接时全部通道,
-//!   之后话题上线增量), `unadvertise` (话题下线), `status` (订阅失败等)
+//! - 服务端文本帧: `serverInfo` (连接时, `metadata.startTime` 为后端时钟的会话零点纳秒, `layout` 为 `--layout`
+//!   文件的内容, 没给为 null), `advertise` (连接时全部通道, 之后话题上线增量), `unadvertise` (话题下线), `status` (订阅失败等)
+//! - 定时发 ping, 对方失联即断开并撤掉它的订阅 (见 [`PEER_TIMEOUT`])
 //! - 客户端文本帧: `subscribe` / `unsubscribe`
 //! - 服务端二进制帧 (MessageData): `u8 0x01` + `u32 订阅号` + `u64 后端 PC 时钟接收时间纳秒` + 原始 CDR (含 4 字节封装头), 小端.
 //!   后端不解码
@@ -20,12 +21,17 @@ use rosz_decode::msg::BaseType;
 use serde_json::{Value as Json, json};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use crate::outbox::{Outbox, Outgoing};
 
 pub const SUBPROTOCOL: &str = "foxglove.websocket.v1";
 /// 话题发现的刷新间隔: 按此轮询 liveliness 汇总, 与上次比出上下线增量
 const DISCOVERY_INTERVAL: Duration = Duration::from_secs(1);
+/// 给浏览器发 ping 的间隔 (浏览器收到会自动回 pong, 后台标签页也回)
+const PING_INTERVAL: Duration = Duration::from_secs(10);
+/// 这么久没收到对方任何帧, 或一帧一直发不出去, 就断开. 电脑断网或休眠时不会发关闭帧, 不断开会一直替它订阅
+const PEER_TIMEOUT: Duration = Duration::from_secs(30);
 const MESSAGE_DATA_OPCODE: u8 = 0x01;
 /// ros2msg 多定义拼接的分隔行 (同 ros2 bag / foxglove)
 const SCHEMA_SEPARATOR: &str = "================================================================================";
@@ -54,15 +60,18 @@ struct Catalog {
 /// 各连接共享的后端状态: router 会话, 通道目录, 在线连接数.
 pub struct Hub {
     session: Session,
+    /// 首次打开的默认布局, 原样发给前端
+    layout: Option<Json>,
     catalog: Mutex<Catalog>,
     events: broadcast::Sender<CatalogEvent>,
     connections: watch::Sender<usize>,
 }
 
 impl Hub {
-    pub fn new(session: Session) -> Arc<Hub> {
+    pub fn new(session: Session, layout: Option<Json>) -> Arc<Hub> {
         let hub = Arc::new(Hub {
             session,
+            layout,
             catalog: Mutex::default(),
             events: broadcast::channel(64).0,
             connections: watch::Sender::new(0),
@@ -133,51 +142,60 @@ impl Hub {
             "capabilities": [],
             "supportedEncodings": [],
             "metadata": {"startTime": rosz_now_ns().to_string()},
+            "layout": self.layout,
         });
         let outbox = Arc::new(Outbox::default());
         let mut connection = Connection { hub: self.clone(), outbox: outbox.clone(), subscriptions: HashMap::new() };
-        let mut ok = socket.send(WsMessage::Text(text(&info))).await.is_ok()
-            && socket.send(WsMessage::Text(hello)).await.is_ok();
+        let mut ok =
+            send(&mut socket, WsMessage::Text(text(&info))).await && send(&mut socket, WsMessage::Text(hello)).await;
+        let mut ping = tokio::time::interval(PING_INTERVAL);
+        let mut last_heard = Instant::now();
         while ok {
             ok = tokio::select! {
-                incoming = socket.recv() => match incoming {
-                    Some(Ok(WsMessage::Text(body))) => {
-                        let reply = connection.handle(&body).await;
-                        match reply {
-                            Some(status) => socket.send(WsMessage::Text(text(&status))).await.is_ok(),
+                // 按顺序取: 先读完已到的 (含 pong) 再判失联, 发送堵过一阵后不误断
+                biased;
+                incoming = socket.recv() => {
+                    last_heard = Instant::now();
+                    match incoming {
+                        Some(Ok(WsMessage::Text(body))) => match connection.handle(&body).await {
+                            Some(status) => send(&mut socket, WsMessage::Text(text(&status))).await,
                             None => true,
-                        }
+                        },
+                        Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => false,
+                        Some(Ok(_)) => true,
                     }
-                    Some(Ok(WsMessage::Close(_))) | None | Some(Err(_)) => false,
-                    Some(Ok(_)) => true,
                 },
+                _ = ping.tick() => {
+                    last_heard.elapsed() < PEER_TIMEOUT
+                        && send(&mut socket, WsMessage::Ping(Default::default())).await
+                }
                 event = events.recv() => match event {
                     Ok(CatalogEvent::Advertise(ids, body)) => {
                         advertised.extend(ids);
-                        socket.send(WsMessage::Text(body)).await.is_ok()
+                        send(&mut socket, WsMessage::Text(body)).await
                     }
                     Ok(CatalogEvent::Unadvertise(ids, body)) => {
                         for id in ids {
                             advertised.remove(&id);
                         }
-                        socket.send(WsMessage::Text(body)).await.is_ok()
+                        send(&mut socket, WsMessage::Text(body)).await
                     }
                     // 落后太多丢了增量: 重新接上广播, 按当前目录补发差额, 连接不断 (前端不重连)
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         let (receiver, added, removed) = self.catch_up(&mut advertised);
                         events = receiver;
                         let ok = match removed {
-                            Some(body) => socket.send(WsMessage::Text(body)).await.is_ok(),
+                            Some(body) => send(&mut socket, WsMessage::Text(body)).await,
                             None => true,
                         };
-                        ok && socket.send(WsMessage::Text(added)).await.is_ok()
+                        ok && send(&mut socket, WsMessage::Text(added)).await
                     }
                     Err(broadcast::error::RecvError::Closed) => false,
                 },
                 outgoing = outbox.next() => match outgoing {
-                    Outgoing::Dropped(status) => socket.send(WsMessage::Text(text(&status))).await.is_ok(),
+                    Outgoing::Dropped(status) => send(&mut socket, WsMessage::Text(text(&status))).await,
                     Outgoing::Frame(frame) => {
-                        let ok = socket.send(WsMessage::Binary(frame.into())).await.is_ok();
+                        let ok = send(&mut socket, WsMessage::Binary(frame.into())).await;
                         outbox.sent();
                         ok
                     }
@@ -277,6 +295,11 @@ impl Connection {
         self.subscriptions.insert(id, task);
         Ok(())
     }
+}
+
+/// 发一帧; 连接已断或 [`PEER_TIMEOUT`] 内发不出去为 false
+async fn send(socket: &mut WebSocket, message: WsMessage) -> bool {
+    matches!(tokio::time::timeout(PEER_TIMEOUT, socket.send(message)).await, Ok(Ok(())))
 }
 
 fn key_of(topic: &TopicInfo) -> (String, String, String) {

@@ -1,9 +1,9 @@
 /**
  * Ctrl+K (macOS 为 Cmd+K) 话题搜索: 按话题名与类型查, 空格分开的几个词都要命中 (名或类型里含, 不分大小写).
- * 上下键选, Enter 即同点话题树 (加进面板或移出), Esc 关. rosz-ui 没有命令面板组件, 先在查看器里写.
+ * 上下键选, Enter 即同点话题树 (加进面板或移出), Esc 关. 行尾的按钮也与话题树相同, 点它不关搜索. rosz-ui 没有命令面板组件, 先在查看器里写.
  */
 import type { ChannelInfo } from '@erban-robotics/rosz-ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
 
 // 列出的结果上限: 话题再多也只渲染这么些, 再多就该多打几个字
 const MAX_RESULTS = 50
@@ -17,10 +17,12 @@ export function TopicSearch({
   catalog,
   selected,
   onPick,
+  renderAction,
 }: {
   catalog: ChannelInfo[]
   selected: string[]
   onPick: (channel: ChannelInfo) => void
+  renderAction: (channel: ChannelInfo) => ReactNode
 }) {
   const [isOpen, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -101,7 +103,10 @@ export function TopicSearch({
             >
               <span className="font-mono text-foreground">{channel.name}</span>
               <span className="truncate text-foreground-tertiary">{channel.type}</span>
-              {selected.includes(channel.name) && <span className="ml-auto shrink-0 text-foreground-secondary">已加, 回车移出</span>}
+              <span className="ml-auto shrink-0" onClick={(event) => event.stopPropagation()}>
+                {renderAction(channel) ??
+                  (selected.includes(channel.name) && <span className="text-foreground-secondary">已加, 回车移出</span>)}
+              </span>
             </li>
           ))}
         </ul>

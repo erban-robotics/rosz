@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { Playback } from '../playback/use-playback'
-import type { ViewSpec } from './catalog'
+import type { LayerBinding, ViewSpec } from './catalog'
 
 /**
  * 面板共享的上下文: 时间轴, 播放时钟, 当前视图表, 图层开关与视图参数的本地修改. Workspace经React portal渲染tab内容, 上下文照常穿透.
@@ -15,7 +15,12 @@ export type ViewCompositionContextValue = {
   setBindingVisible: (viewId: string, bindingIndex: number, isVisible: boolean) => void
   // 人改视图参数 (如3D场景的基座标系与同步视角), 同图层开关一样只存本地
   updateView: (viewId: string, change: (view: ViewSpec) => ViewSpec) => void
+  // 专注模式, 见`ViewComposition`的`focus`
+  focus?: ViewFocus
 }
+
+/** 专注模式: 视图id -> 暂时代替该视图图层的绑定. 只认3D场景视图 (含俯视地图), 其余视图与不在这里的视图照常 */
+export type ViewFocus = Readonly<Record<string, readonly LayerBinding[]>>
 
 export const ViewCompositionContext = createContext<ViewCompositionContextValue | null>(null)
 

@@ -1,21 +1,27 @@
 //! `rosz view`: 本机起 HTTP + WebSocket 服务 (嵌入的前端 + `foxglove.websocket.v1` 子集, 见 [`protocol`]),
 //! 以浏览器独立窗口打开, 关窗即退出. 后端只转原始 CDR, 解码与渲染在前端 (rosz-ui + rosz-wasm).
+//! 服务没有登录, 能连上的人都能看全部话题; 目前只读 (不发布, 不调服务). 默认只听 127.0.0.1, 请求来源检查见 [`access`].
 //!
 //! 退出判定 (先到者): Chromium `--app` 子进程退出且已无连接; 或曾有连接而现在全断超过 [`DISCONNECT_GRACE`];
 //! 或 Ctrl+C. 子进程在首个连接前就退出 (同一配置目录已有实例, 窗口归了它) 时不算关窗, 只看 WebSocket;
 //! 此时 (以及退回 `xdg-open` 时) 若 [`FIRST_CONNECT_TIMEOUT`] 内一直没有连接, 提示后退出.
+//! 不开窗口 ([`Options::open`] 为 false) 时只认 Ctrl+C, 连接全断也不退出, 可以常驻.
 
+mod access;
 mod browser;
 mod outbox;
 mod protocol;
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::{State, WebSocketUpgrade};
-use axum::http::{StatusCode, Uri, header};
+use axum::extract::{Request, State, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::serve::ListenerExt;
@@ -36,6 +42,8 @@ pub const FIRST_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// 前端未构建时的提示
 const NOT_BUILT: &str = "前端未构建 (apps/view/web/dist 为空): 先在仓库根 bindings/wasm/build.sh && npm install && npm run build -w rosz-view-web 再编译";
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// 来源检查不通过时的提示 (页面上直接看到)
+const FORBIDDEN: &str = "拒绝访问: 请用 IP 地址或 localhost 打开 rosz view, 不能用域名, 也不能从别的网页连接";
 /// 连接的内核发送缓冲: 默认自动调大到几 MB, 前端读得慢时帧先堆在内核里, 发送队列的取舍 (见 [`outbox`]) 就失效了.
 /// 本机回环实测 64 KiB 吞吐与默认无异 (16 KiB 起明显变慢); 内核按设的两倍分配
 const SOCKET_SEND_BUFFER: usize = 64 << 10;
@@ -46,29 +54,43 @@ const SOCKET_SEND_BUFFER: usize = 64 << 10;
 struct Assets;
 
 pub struct Options {
-    /// 监听端口 (只听 127.0.0.1); None 为 [`DEFAULT_PORT`], 占用时随机
+    /// 监听地址. 127.0.0.1 之外的地址会让网络上的其他电脑也能打开, 没有登录
+    pub listen: IpAddr,
+    /// 监听端口; None 为 [`DEFAULT_PORT`], 占用时随机
     pub port: Option<u16>,
-    /// 是否拉起浏览器窗口; false 时只打印地址, 不因关窗退出 (前端开发, 无头验证用)
+    /// 是否拉起浏览器窗口; false 时只打印地址, 不因关窗退出 (常驻, 前端开发, 无头验证用)
     pub open: bool,
+    /// 首次打开的默认布局文件 (JSON, 格式见 README), 启动时读一次原样交给前端. 内容由前端校验
+    pub layout: Option<PathBuf>,
 }
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("监听 127.0.0.1:{port} 失败: {source}")]
-    Bind { port: u16, source: std::io::Error },
+    #[error("监听 {address} 失败: {source}")]
+    Bind { address: SocketAddr, source: std::io::Error },
+    #[error("默认布局 {path}: {message}")]
+    Layout { path: PathBuf, message: String },
     #[error("HTTP 服务: {0}")]
     Serve(std::io::Error),
 }
 
 /// 起服务, 打开窗口, 直到关窗或 Ctrl+C.
 pub async fn run(session: Session, options: Options) -> Result<(), Error> {
-    let listener = bind(options.port).await?;
-    let port = listener.local_addr().map_err(Error::Serve)?.port();
-    let url = format!("http://127.0.0.1:{port}/");
-    let hub = Hub::new(session);
+    let layout = options.layout.map(read_layout).transpose()?;
+    let listener = bind(options.listen, options.port).await?;
+    let address = listener.local_addr().map_err(Error::Serve)?;
+    let url = page_url(address);
+    if !address.ip().is_loopback() {
+        eprintln!("注意: 监听 {address}, 能连到这个地址的人都能打开, 没有登录 (目前只能看, 不能发布)");
+    }
+    let hub = Hub::new(session, layout);
     tokio::spawn(hub.clone().discover());
     let mut connections = hub.connections();
-    let app = Router::new().route("/ws", get(websocket)).fallback(get(asset)).with_state(hub);
+    let app = Router::new()
+        .route("/ws", get(websocket))
+        .fallback(get(asset))
+        .layer(middleware::from_fn(check_access))
+        .with_state(hub);
     let listener = listener.tap_io(|tcp| {
         let _ = socket2::SockRef::from(&*tcp).set_send_buffer_size(SOCKET_SEND_BUFFER);
     });
@@ -161,15 +183,44 @@ pub async fn run(session: Session, options: Options) -> Result<(), Error> {
     Ok(())
 }
 
-async fn bind(port: Option<u16>) -> Result<TcpListener, Error> {
-    let at = |port| SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+fn read_layout(path: PathBuf) -> Result<serde_json::Value, Error> {
+    let content = std::fs::read(&path).map_err(|e| e.to_string());
+    content
+        .and_then(|content| serde_json::from_slice(&content).map_err(|e| format!("不是合法的 JSON: {e}")))
+        .map_err(|message| Error::Layout { path, message })
+}
+
+/// 本机打开页面用的地址: 听全部地址 (0.0.0.0, ::) 时用回环地址
+fn page_url(address: SocketAddr) -> String {
+    let mut local = address;
+    if address.ip().is_unspecified() {
+        local.set_ip(if address.is_ipv4() { Ipv4Addr::LOCALHOST.into() } else { Ipv6Addr::LOCALHOST.into() });
+    }
+    format!("http://{local}/")
+}
+
+async fn bind(listen: IpAddr, port: Option<u16>) -> Result<TcpListener, Error> {
+    let bind = async |port| {
+        let address = SocketAddr::new(listen, port);
+        TcpListener::bind(address).await.map_err(|source| Error::Bind { address, source })
+    };
     match port {
-        Some(port) => TcpListener::bind(at(port)).await.map_err(|source| Error::Bind { port, source }),
-        None => match TcpListener::bind(at(DEFAULT_PORT)).await {
+        Some(port) => bind(port).await,
+        None => match bind(DEFAULT_PORT).await {
             Ok(listener) => Ok(listener),
-            Err(_) => TcpListener::bind(at(0)).await.map_err(|source| Error::Bind { port: 0, source }),
+            Err(Error::Bind { source, .. }) if source.kind() == ErrorKind::AddrInUse => bind(0).await,
+            Err(error) => Err(error),
         },
     }
+}
+
+async fn check_access(headers: HeaderMap, request: Request, next: Next) -> Response {
+    // 读不出的头 (非 ASCII) 按空串算, 不放行
+    let read = |name| headers.get(name).map(|value| value.to_str().unwrap_or_default());
+    if !access::is_allowed(read(header::HOST).unwrap_or_default(), read(header::ORIGIN)) {
+        return (StatusCode::FORBIDDEN, FORBIDDEN).into_response();
+    }
+    next.run(request).await
 }
 
 async fn websocket(State(hub): State<Arc<Hub>>, upgrade: WebSocketUpgrade) -> Response {

@@ -10,12 +10,62 @@ import { useTracks } from '../timeline/use-tracks'
 import { Hint } from '../ui/Hint'
 import { OptionSelect } from '../ui/OptionSelect'
 import { OnAxisOrEmpty } from '../views/OnAxisOrEmpty'
+import { MAX_GRID_SIDE } from './grid-merge'
+import { drawingKindOf } from './ros-shapes'
 import { rosSpatialKind } from './ros-spatial'
-import { buildSceneLayer, layerFrame, type SceneLayer, type SceneTransformLayer, spatialKindOf } from './scene-layers'
+import {
+  buildSceneLayer,
+  layerFrames,
+  type SceneLayer,
+  sceneKindOf,
+  type SceneTransformLayer,
+  spatialKindOf,
+} from './scene-layers'
 import { frameGraph, transformIndex } from './tf-graph'
 
 // three.js与r3f体积大, 3D场景单独分块按需加载
 const Scene3d = lazy(() => import('./Scene3d').then((module) => ({ default: module.Scene3d })))
+
+// 转正角度的范围与步长 (度)
+const MAXIMUM_ROTATION = 180
+const ROTATION_STEP = 0.5
+
+/** 俯视地图的转正: 滑块粗调, 数字框细调. 只转显示 */
+function RotationInput({ rotation, onChange }: { rotation: number; onChange: (rotation: number) => void }) {
+  const common = { min: -MAXIMUM_ROTATION, max: MAXIMUM_ROTATION, step: ROTATION_STEP }
+  // 数字框里正在输入的内容, 失焦后为null. 没写完的 (如刚打了负号) 不能换回当前角度, 否则打不出负数也清不空
+  const [draft, setDraft] = useState<string | null>(null)
+  const change = (value: number) => {
+    if (Number.isFinite(value)) onChange(Math.min(Math.max(value, -MAXIMUM_ROTATION), MAXIMUM_ROTATION))
+  }
+  return (
+    <div className="flex items-center gap-1 text-foreground-secondary">
+      转正
+      <input
+        {...common}
+        type="range"
+        aria-label="转正角度 (滑块)"
+        className="w-28 accent-primary"
+        value={rotation}
+        onChange={(event) => change(event.target.valueAsNumber)}
+        onDoubleClick={() => onChange(0)}
+      />
+      <input
+        {...common}
+        type="number"
+        aria-label="转正角度"
+        className="h-6 w-16 rounded-sm border bg-transparent px-1 font-mono text-foreground"
+        value={draft ?? rotation}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          change(event.target.valueAsNumber)
+        }}
+        onBlur={() => setDraft(null)}
+      />
+      °
+    </div>
+  )
+}
 
 type Build = ReturnType<typeof buildSceneLayer>
 // 按数据源, 通道缓存换算结果
@@ -53,11 +103,14 @@ function useRoszWhen(isNeeded: boolean): Rosz | null {
  * 3D场景视图: 把末端位置序列与空间通道画进3D场景, 顶上一行基座标系选择, 同步视角开关 (给了`onSyncCameraChange`才有) 与提示.
  * 读`DataSourceContext`的数据源, 视图组装里的3D场景与查看器的3D面板都用它.
  *
- * - TF树由目录里全部坐标变换通道合成 (不必在`channels`里, 只画`channels`里的); 位姿, 点云, 3D关键点与轨迹按其坐标系经TF树
- *   换算到基座标系, 不在同一棵树上的不画并标出
- * - 基座标系: 给了`frame`即用它, 否则为人在下拉里选的 (仍在树里时), 再否则取坐标系最多的那棵树的根
+ * - TF树由目录里全部坐标变换通道合成 (不必在`channels`里, 只画`channels`里的); 位姿, 点云, 3D关键点, 栅格, 图形与轨迹按其坐标系经
+ *   TF树换算到基座标系, 不在同一棵树上的不画并标出
+ * - 基座标系: 给了`frame`即用它, 否则为人在下拉里选的 (仍在树里时), 再否则为`defaultFrame` (已出现时), 最后取坐标系最多的那棵树的根
  * - 实时数据源下为这些通道 (含全部坐标变换通道) 设需求窗口, 适配器据此订阅; 面板藏起时清掉. 离线由适配器照常写入
  * - 数据更新只重算变了的通道, 视角不复位; 换了图层或基座标系才重新取景
+ * - `projection`为`top`时是俯视地图 (见`Scene3d`): 顶上换成转正角度, 没有同步视角; 角度给了`onRotationChange`由外面存, 否则自己记.
+ *   光标坐标取首个地图配色的栅格的坐标系, 没有则为基座标系
+ * - `isFocused`为true (专注模式, 临时换了图层) 时俯视地图不因图层变了重新取景
  * - 实时数据源下一帧至多重算一次 (TF可达几百Hz), 坐标变换只留各子坐标系最新的一条 (播放头总在最新处, 旧的画不到)
  */
 export function Scene3dView({
@@ -65,19 +118,34 @@ export function Scene3dView({
   clock,
   isActive = true,
   frame,
+  defaultFrame,
   onFrameChange,
   syncCamera = false,
   onSyncCameraChange,
+  projection = 'perspective',
+  rotation,
+  onRotationChange,
+  isFocused = false,
 }: {
-  // 要画的通道: 末端位置序列与空间通道, 其余忽略
+  // 要画的通道: 末端位置序列, 空间通道与能画的结构化消息 (路径, 多边形, 位姿), 其余忽略
   channels: ChannelInfo[]
   clock: PlaybackClock
   isActive?: boolean
   frame?: string
+  // 人没选过时优先用的基座标系; 还没出现在TF树或要画的图层里时不用它, 免得什么都画不出
+  defaultFrame?: string
   onFrameChange?: (frame: string) => void
   syncCamera?: boolean
   onSyncCameraChange?: (syncCamera: boolean) => void
+  projection?: 'perspective' | 'top'
+  // 俯视地图的画面逆时针转过的角度 (度)
+  rotation?: number
+  onRotationChange?: (rotation: number) => void
+  isFocused?: boolean
 }) {
+  const isTopView = projection === 'top'
+  const [ownRotation, setOwnRotation] = useState(0)
+  const shownRotation = rotation ?? ownRotation
   const { state, zero } = useDataSource()
   const axis = useAxis(state)
   const discontinuity = useDiscontinuity(state)
@@ -86,7 +154,10 @@ export function Scene3dView({
   const tracks = useTracks(channels)
   const sceneTracks = useMemo(() => tcpTracks(tracks.filter(isEndEffectorTrack)), [tracks])
 
-  const spatialChannels = useMemo(() => channels.filter((channel) => channel.kind === 'spatial'), [channels])
+  const spatialChannels = useMemo(
+    () => channels.filter((channel) => channel.kind === 'spatial' || sceneKindOf(channel) !== null),
+    [channels],
+  )
   const transformChannels = useMemo(
     () => catalog.filter((channel) => spatialKindOf(channel) === 'transform' && !channel.undecodable),
     [catalog],
@@ -106,7 +177,7 @@ export function Scene3dView({
   }, [state, panelId, demandKey, isLive])
   useEffect(() => () => state.setDemand(panelId, null), [state, panelId])
 
-  const rosz = useRoszWhen(usedChannels.some((channel) => rosSpatialKind(channel.type) !== null))
+  const rosz = useRoszWhen(usedChannels.some((channel) => rosSpatialKind(channel.type) !== null || drawingKindOf(channel) !== null))
   // 实时TF可达几百Hz, 每条都重渲 (每次重算都扫一遍保留的样本) 主线程跟不上: 一帧至多重算一次
   useChannels(state, ids, { perFrame: isLive })
   const versions = ids.map((id) => state.version(id)).join(',')
@@ -144,16 +215,18 @@ export function Scene3dView({
     () => [
       ...(frame ? [frame] : []),
       ...sceneTracks.flatMap((track) => (track.frame ? [track.frame] : [])),
-      ...layers.flatMap((layer) => layerFrame(layer) ?? []),
+      ...layers.flatMap(layerFrames),
     ],
     [frame, sceneTracks, layers],
   )
   const graph = useMemo(() => frameGraph(transforms, declared), [transforms, declared])
   const [chosenFrame, setChosenFrame] = useState<string | null>(null)
   const baseFrame =
-    frame ?? (chosenFrame !== null && graph.frames.includes(chosenFrame) ? chosenFrame : graph.defaultFrame())
-  const isDrawn = (layerFrameName: string | null) =>
-    layerFrameName === null || baseFrame === null || graph.isConnected(layerFrameName, baseFrame)
+    frame ?? [chosenFrame, defaultFrame].find((name) => name != null && graph.frames.includes(name)) ?? graph.defaultFrame()
+  const isDrawn = (layerFrameNames: string[]) =>
+    layerFrameNames.length === 0 ||
+    baseFrame === null ||
+    layerFrameNames.some((layerFrameName) => graph.isConnected(layerFrameName, baseFrame))
 
   const drawnTracks = useMemo(
     () => sceneTracks.filter((track) => track.frame === null || baseFrame === null || graph.isConnected(track.frame, baseFrame)),
@@ -162,7 +235,7 @@ export function Scene3dView({
   const drawnLayers = useMemo(
     () =>
       layers.filter((layer) => {
-        if (layer.kind !== 'transform') return isDrawn(layerFrame(layer))
+        if (layer.kind !== 'transform') return isDrawn(layerFrames(layer))
         if (baseFrame === null) return true
         return [...transformIndex(layer)].some(([child]) => graph.isConnected(child, baseFrame))
       }),
@@ -176,13 +249,15 @@ export function Scene3dView({
     ...sceneTracks.filter((track) => !drawnTracks.includes(track)).map((track) => `${track.label}在坐标系${track.frame}`),
     ...layers
       .filter((layer) => !drawnLayers.includes(layer))
-      .map((layer) => (layer.kind === 'transform' ? layer.name : `${layer.name}在坐标系${layerFrame(layer)}`)),
+      .map((layer) => (layer.kind === 'transform' ? layer.name : `${layer.name}在坐标系${layerFrames(layer).join(' ')}`)),
   ]
   if (skipped.length > 0) notes.push(`${skipped.join(', ')}, 与基座标系不连通, 未画`)
   const invalid: string[] = []
   for (const channel of spatialChannels) {
     const build = builds.get(channel.id)
+    const error = state.errorOf(channel.id)
     if (channel.undecodable) notes.push(`${channel.name}解不了: ${channel.undecodable}`)
+    else if (error) notes.push(`${channel.name}出错: ${error.message}`)
     else if (channel.issue || (build && !build.layer && build.issue)) invalid.push(channel.name)
     else if (build?.isWaitingDecoder && !build.layer) notes.push(`${channel.name}等待解码模块`)
     else if (isLive && !build?.layer) notes.push(`${channel.name}等待数据`)
@@ -192,8 +267,17 @@ export function Scene3dView({
     if (layer.kind === 'point_cloud') {
       const { positions, total } = layer.samples.at(-1)!.points
       if (positions.length / 3 < total) notes.push(`${layer.name}抽取${positions.length / 3}/${total}点`)
+    } else if (layer.kind === 'grid') {
+      const { width, height } = layer.samples.at(-1)!.grid
+      if (Math.max(width, height) > MAX_GRID_SIDE) notes.push(`${layer.name}有${width}x${height}格, 边长超过${MAX_GRID_SIDE}, 未画`)
+    } else if (layer.kind === 'shapes') {
+      const unsupported = Object.entries(layer.samples.at(-1)!.shapes.unsupported ?? {})
+      if (unsupported.length > 0)
+        notes.push(`${layer.name}中${unsupported.map(([type, count]) => `${count}个${type}`).join(', ')}不支持, 未画`)
     }
 
+  const mapLayer = drawnLayers.find((layer) => layer.kind === 'grid' && layer.palette === 'map')
+  const cursorFrame = mapLayer ? layerFrames(mapLayer)[0] : null
   const options = [...new Set([...(frame ? [frame] : []), ...graph.frames])].sort()
   const chooseFrame = (next: string) => (onFrameChange ? onFrameChange(next) : setChosenFrame(next))
   return (
@@ -213,7 +297,8 @@ export function Scene3dView({
               />
             </div>
           )}
-          {onSyncCameraChange && (
+          {isTopView && <RotationInput rotation={shownRotation} onChange={onRotationChange ?? setOwnRotation} />}
+          {onSyncCameraChange && !isTopView && (
             <Hint text="与其他开了同步的3D场景共用视角">
               <button
                 type="button"
@@ -241,7 +326,11 @@ export function Scene3dView({
               clock={clock}
               discontinuity={discontinuity}
               isActive={isActive}
-              syncCamera={syncCamera}
+              syncCamera={syncCamera && !isTopView}
+              isTopView={isTopView}
+              rotation={shownRotation}
+              isFocused={isFocused}
+              cursorFrame={cursorFrame}
             />
           </Suspense>
         </div>

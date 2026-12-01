@@ -5,6 +5,8 @@
  * - 点云: `PointCloudSample` (点为三元组数组), `PackedPointCloudSample` (Float32Array), `PointCloud2`的CDR; 坐标系取样本自带的,
  *   没有取目录的`frame`
  * - 3D关键点: `Keypoints3dSample`
+ * - 栅格: `GridSample`, `OccupancyGrid`的CDR (增量由适配器先用`createGridMerger`合并)
+ * - 图形: `ShapesSample`, 路径, 多边形, 位姿的CDR, `MarkerArray`的CDR (单条; 跨消息累积由适配器用`createMarkerStore`)
  * 时刻取内容的`time` (会话时间轴秒数), 没有取样本在当前轴上的时刻. 每条内容只换算一次 (按内容对象缓存), 实时数据更新时
  * 不重算已有样本, 点云也不复制. 纯TS, 不依赖three.
  */
@@ -12,7 +14,19 @@ import { secondsAt } from '../data-source/clock'
 import { onAxis } from '../data-source/time-axis'
 import type { ChannelInfo, MessagePayload, Sample, TimeAxis } from '../data-source/types'
 import type { Rosz } from '../message/rosz'
+import { fromOccupancyGrid, type GridSample } from './grid-merge'
+import { MARKER_OMITTED_FIELDS } from './markers'
+import {
+  drawingKindOf,
+  fromRosShapes,
+  MARKER_ARRAY,
+  PATH,
+  POLYGON_STAMPED,
+  POSE_STAMPED,
+  POSE_WITH_COVARIANCE_STAMPED,
+} from './ros-shapes'
 import { frameName, fromPointCloud2, fromTfMessage, rosSpatialKind } from './ros-spatial'
+import type { ShapesSample } from './shapes'
 import {
   isSpatialKind,
   type PoseSample,
@@ -33,8 +47,15 @@ export type ScenePointsLayer = LayerBase & {
   kind: 'point_cloud' | 'keypoints_3d'
   samples: { time: number; points: PointsFrame }[]
 }
+export type GridPalette = 'map' | 'costmap'
+export type SceneGridLayer = LayerBase & {
+  kind: 'grid'
+  palette: GridPalette
+  samples: { time: number; grid: GridSample }[]
+}
+export type SceneShapesLayer = LayerBase & { kind: 'shapes'; samples: { time: number; shapes: ShapesSample }[] }
 /** 场景画的一个图层, 样本按时刻升序 */
-export type SceneLayer = SceneTransformLayer | ScenePoseLayer | ScenePointsLayer
+export type SceneLayer = SceneTransformLayer | ScenePoseLayer | ScenePointsLayer | SceneGridLayer | SceneShapesLayer
 
 /** 通道的空间种类: 目录`type`为空间种类或能画的ROS类型 (`TFMessage` `PointCloud2`); 不是空间通道为null */
 export function spatialKindOf(channel: ChannelInfo): SpatialKind | null {
@@ -42,8 +63,33 @@ export function spatialKindOf(channel: ChannelInfo): SpatialKind | null {
   return isSpatialKind(channel.type) ? channel.type : rosSpatialKind(channel.type)
 }
 
-type Content = { transforms: TransformEdge[] } | { points: PointsFrame } | { pose: PoseSample } | { issue: string }
-type Properties = { frame?: string; childFrame?: string }
+/** 3D场景能画的通道画成哪种图层 (`SpatialKind`之外另有栅格与图形); 画不了为null */
+export function sceneKindOf(channel: ChannelInfo): SceneLayer['kind'] | null {
+  return spatialKindOf(channel) ?? drawingKindOf(channel)
+}
+
+// 画成图形的ROS类型里属于地图相关的 (Marker什么都可能是, 且可达数千个, 不算)
+const MAP_SHAPE_TYPES = [PATH, POLYGON_STAMPED, POSE_STAMPED, POSE_WITH_COVARIANCE_STAMPED]
+
+/** 地图相关的通道 (俯视地图默认画的): 栅格, 路径, 多边形, 位姿. 按数据类型定, 不看名字 */
+export function isMapChannel(channel: ChannelInfo) {
+  const kind = sceneKindOf(channel)
+  return kind === 'grid' || kind === 'pose' || (kind === 'shapes' && MAP_SHAPE_TYPES.includes(channel.type ?? ''))
+}
+
+type Content =
+  | { transforms: TransformEdge[] }
+  | { points: PointsFrame }
+  | { pose: PoseSample }
+  | { grid: GridSample }
+  | { shapes: ShapesSample }
+  | { issue: string }
+type Properties = { frame?: string; childFrame?: string; palette?: GridPalette }
+
+// 栅格配色: 目录给了`palette`即用它, 否则按Nav2的命名习惯, 名字里有costmap的 (如`/global_costmap/costmap`) 用代价地图配色
+function paletteOf({ name, properties }: ChannelInfo): GridPalette {
+  return (properties as Properties | undefined)?.palette ?? (name.includes('costmap') ? 'costmap' : 'map')
+}
 
 // 内容对象 -> 换算结果; 与通道的说明 (坐标系) 有关的部分按说明另记一层
 const contentCache = new WeakMap<object, { key: string; content: Content }>()
@@ -58,16 +104,21 @@ function packPoints(points: [number, number, number][]) {
   return positions
 }
 
-function convert(kind: SpatialKind, channel: ChannelInfo, payload: Record<string, unknown>, rosz: Rosz): Content {
+function convert(kind: SceneLayer['kind'], channel: ChannelInfo, payload: Record<string, unknown>, rosz: Rosz): Content {
   const properties = (channel.properties ?? {}) as Properties
   const frame = properties.frame ? frameName(properties.frame) : null
   const noFrame = { issue: '没有给坐标系' }
   if (isCdr(payload)) {
-    const { tree } = rosz.decoder.decode(channel.type ?? '', payload.data) as { tree: Record<string, unknown> }
+    const omit = channel.type === MARKER_ARRAY ? MARKER_OMITTED_FIELDS : undefined
+    const { tree } = rosz.decoder.decode(channel.type ?? '', payload.data, omit) as { tree: Record<string, unknown> }
     if (kind === 'transform') return { transforms: fromTfMessage(tree) }
+    if (kind === 'grid') return { grid: fromOccupancyGrid(tree) }
+    if (kind === 'shapes') return { shapes: fromRosShapes(channel.type ?? '', tree) }
     const cloud = fromPointCloud2(tree)
     return 'issue' in cloud ? cloud : { points: cloud }
   }
+  if (kind === 'grid') return { grid: payload as unknown as GridSample }
+  if (kind === 'shapes') return { shapes: payload as unknown as ShapesSample }
   if (kind === 'transform') {
     if (Array.isArray(payload.transforms)) {
       const transforms = (payload.transforms as TransformEdge[]).map((edge) => ({
@@ -118,7 +169,7 @@ export function buildSceneLayer(
   samples: Sample[],
   { axis, zero, rosz, latestOnly = false }: { axis: TimeAxis; zero: bigint; rosz: Rosz | null; latestOnly?: boolean },
 ): { layer: SceneLayer | null; issue: string | null; isWaitingDecoder: boolean } {
-  const kind = spatialKindOf(channel)
+  const kind = sceneKindOf(channel)
   if (!kind) return { layer: null, issue: `未知的空间种类${channel.type ?? ''}`, isWaitingDecoder: false }
   const properties = (channel.properties ?? {}) as Properties
   const key = `${channel.type}\n${properties.frame ?? ''}\n${properties.childFrame ?? ''}\n${channel.name}`
@@ -182,6 +233,21 @@ export function buildSceneLayer(
       frame: frameName(properties.frame ?? ''),
       samples: converted.map(({ time, content }) => ({ ...(content as { pose: PoseSample }).pose, time })),
     }
+  } else if (kind === 'grid') {
+    layer = {
+      ...base,
+      label: channel.name,
+      kind,
+      palette: paletteOf(channel),
+      samples: converted.map(({ time, content }) => ({ time, grid: (content as { grid: GridSample }).grid })),
+    }
+  } else if (kind === 'shapes') {
+    layer = {
+      ...base,
+      label: channel.name,
+      kind,
+      samples: converted.map(({ time, content }) => ({ time, shapes: (content as { shapes: ShapesSample }).shapes })),
+    }
   } else {
     layer = {
       ...base,
@@ -208,9 +274,20 @@ export function indexAtOrBefore(samples: { time: number }[], time: number) {
   return found
 }
 
-/** 图层画在哪个坐标系 (坐标变换为null, 各边各有父坐标系); 点云取最新一帧的 */
-export function layerFrame(layer: SceneLayer): string | null {
-  if (layer.kind === 'transform') return null
-  if (layer.kind === 'pose') return layer.frame
-  return layer.samples.at(-1)!.points.frame
+/** 图层画在哪些坐标系 (坐标变换为空, 各边各有父坐标系; 一帧图形可有多个), 取最新一帧的 */
+export function layerFrames(layer: SceneLayer): string[] {
+  switch (layer.kind) {
+    case 'transform':
+      return []
+    case 'pose':
+      return [layer.frame]
+    case 'grid':
+      return [layer.samples.at(-1)!.grid.frame]
+    case 'shapes': {
+      const { frame, shapes } = layer.samples.at(-1)!.shapes
+      return frame === undefined ? [...new Set(shapes.map((shape) => shape.frame))] : [frame]
+    }
+    default:
+      return [layer.samples.at(-1)!.points.frame]
+  }
 }

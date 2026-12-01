@@ -1,27 +1,27 @@
 # rosz
 
-不装 ROS 即可接入 ROS 2 (rmw_zenoh), 读写话题, 收发服务与 action: 直连 Zenoh router, 靠 liveliness token 发现对端, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
+不装 ROS 即可接入 ROS 2 (rmw_zenoh), 读写话题, 收发服务与 action: 直连 Zenoh router, 靠 liveliness token 发现对端, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + nav2_msgs + map_msgs + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
 
 支持订阅 (含缓存订阅), 发布, TF 查询, 采集写 MCAP, 服务与 action 的 server 与 client. 只实现协议与标准语义, 不是框架, 不依赖任何 ROS 包. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
 
 ## 安装
 
-产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.5.0` 为例:
+产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.5.1` 为例:
 
-- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.5.0`
+- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.5.1`
 - uv 项目: 在 `pyproject.toml` 里钉住版本, 并写同一版本的 Release 地址, 升级时两处一起改:
 
   ```toml
   [project]
-  dependencies = ["rosz==0.5.0"]
+  dependencies = ["rosz==0.5.1"]
 
   [tool.uv]
-  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.5.0"]
+  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.5.1"]
   ```
-- CLI 与查看器: 下载 `rosz-0.5.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
-- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.5.0/erban-robotics-rosz-wasm-0.5.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
-- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.5.0/erban-robotics-rosz-ui-0.5.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
-- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.5.0" }` (只解码用 `rosz-decode`)
+- CLI 与查看器: 下载 `rosz-0.5.1-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
+- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.5.1/erban-robotics-rosz-wasm-0.5.1.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
+- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.5.1/erban-robotics-rosz-ui-0.5.1.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
+- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.5.1" }` (只解码用 `rosz-decode`)
 
 从 0.5 升级到 0.6 有不兼容的改动, 见 [MIGRATION.md](MIGRATION.md).
 
@@ -79,19 +79,63 @@ rosz send-goal /manip/action/exec_preset '{"preset_name": "home"}' --timeout 30 
 rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 rosz view
 ```
 
-本机起 HTTP + WebSocket 服务 (只听 127.0.0.1, 默认端口 7450, 被占用时随机; `--port` 指定), 以 Chromium 系浏览器的 `--app` 独立窗口打开: 按 xdg 默认浏览器, 再扫 PATH 找 Chrome / Chromium / Edge / Brave / Vivaldi / Deepin 浏览器, 浏览器配置用独立目录 `~/.local/share/rosz/browser-profile`; 都没有则在默认浏览器开标签页. 关窗即退出 (浏览器子进程退出, 或 WebSocket 全断超过 5 秒), Ctrl+C 同时关窗. `--no-open` 只打印地址不开窗口.
+本机起 HTTP + WebSocket 服务 (默认只听 127.0.0.1, 端口 7450, 被占用时随机; `--port` 指定), 以 Chromium 系浏览器的 `--app` 独立窗口打开: 按 xdg 默认浏览器, 再扫 PATH 找 Chrome / Chromium / Edge / Brave / Vivaldi / Deepin 浏览器, 浏览器配置用独立目录 `~/.local/share/rosz/browser-profile`; 都没有则在默认浏览器开标签页. 关窗即退出 (浏览器子进程退出, 或 WebSocket 全断超过 5 秒), Ctrl+C 同时关窗. `--no-open` 只打印地址不开窗口, 页面全关掉也不退出.
 
-界面: 左侧话题树 (按命名空间折叠, 已订阅的显示频率, 解不了的类型变灰, transient_local 标 "静态"), 右侧面板区 (图像面板与消息树面板, 可拖动调整, "添加视图" 可加别的面板), 其右的 3D 面板与其下的曲线区. 面板要看哪些话题才订阅哪些:
+界面: 左侧话题树 (按命名空间折叠, 已订阅的显示频率, 解不了的类型变灰, transient_local 标 "静态"), 右侧面板区 (图像, 消息树, 3D 与地图等面板, 可拖动成并排或标签页, 可关掉, "添加视图" 可加别的面板) 与其下的曲线区. 面板要看哪些话题才订阅哪些:
 
-- 点话题树里的话题 (或 Ctrl+K 按话题名与类型搜索, 空格分开多个词, 回车) 即加进面板, 再点移出. 图像话题进图像面板, 多路并排; 其余进消息树面板, 能解的另在曲线区列出数值字段, 点字段画最近 10 秒的曲线. 加了哪些, 面板的拖动排布与曲线所选字段都存在浏览器本地 (固定端口 7450 同源才保留), 下次打开仍在; 首次打开自动挑一路彩色, 一路深度. 关掉了图像或消息树面板后再点话题, 面板在右侧重新打开; "恢复默认布局" 只复位排布, 不清已加的话题
+- 点话题树里的话题 (或 Ctrl+K 按话题名与类型搜索, 空格分开多个词, 回车) 即加进面板, 再点移出. 图像话题进图像面板, 多路并排; 3D 能画的进 3D 或地图 (见下), 其余进消息树面板, 能解的另在曲线区列出数值字段, 点字段画最近 10 秒的曲线. 加了哪些, 面板的拖动排布与曲线所选字段都存在浏览器本地 (固定端口 7450 同源才保留), 下次打开仍在; 首次打开自动挑一路彩色, 一路深度 (给了 `--layout` 就不挑). 关掉了图像或消息树面板后再点话题, 面板在右侧重新打开; "恢复默认布局" 只复位排布, 不清已加的话题 (自己用 "添加视图" 加的面板除外)
 - 图像: `CompressedImage` 的 JPEG / PNG 彩色, `16UC1; zstd` 与 `16UC1; compressedDepth` 深度 (伪彩色, 悬停显示该点毫米值); 原始 `Image` 的 `rgb8` `bgr8` `rgba8` `bgra8` `mono8` 彩色与 `16UC1` `mono16` `32FC1` 深度. 不支持的格式 (如 zstd_image_transport 的 `zstd`) 与空数据整路变灰, 面板上写明原因
 - 无定义的类型变灰, 消息树里只显示名称, 类型与原因
-- 3D: `TFMessage` (`/tf` `/tf_static` 等) 与 `PointCloud2` 话题点进 3D 面板 (没选过时默认全部 TF 话题). 面板为 rosz-ui 的 3D 场景 (与 ADP 回放同一套): 坐标系画成坐标轴, 名字与指向父坐标系的连线; 点云按其 frame 经 TF 树换算后画点 (有 `rgb` 字段时带色, 超过 20 万点等间隔抽取). 一切换算到 "基座标系" (默认最大那棵 TF 树的根, 可选); TF 取各边最新的一条, 不按点云时间戳插值. 只要 3D 面板开着就订阅全部 TF 话题 (点云换算要用). 视角只在打开或换了话题, 基座标系时取景一次, 数据更新不复位 ("重新取景" 可手动再取). 浏览器拿不到 WebGL 时只在 3D 面板内提示. 不显示机器人模型
+- 3D 与地图是两个视图, 各选各的话题, 默认叠成右侧一栏的标签页 (3D 在前). 两边都选的话题只订阅一份, 藏在后面的标签页不订阅. 话题行尾每个视图一个按钮: 实心的正在画它 (淡色为选了但在后面的标签页里), 点一下只增删那个视图, 虚线框的点了会重新打开该视图; 点话题行 (或 Ctrl+K 后回车) 等于点亮边的那个按钮. 亮边的优先是正看得见的视图, 几个都看得见时栅格, 路径, 多边形与位姿归地图, 其余归 3D
+- 地图: 从上往下看的正交视角, 没有透视偏移, 不能倾斜. 拖动平移, 滚轮以光标为中心缩放, "转正" 的滑块或数字框绕竖直轴转画面 (双击滑块回 0; 只转显示, 不改数据, 角度存本地); 右上角显示光标处的坐标 (地图栅格的坐标系, 没有地图时为基座标系). 没选过时默认画全部栅格, 路径, 多边形与位姿 (按类型, 不看话题名; Marker, TF 坐标轴与点云要自己加), TF 照常在后台订阅作换算. 谁盖住谁按种类定, 不看真实高度: 从下到上为栅格, 点云, 图形, 坐标轴, 点云之间仍是高的盖住低的. 换话题时重新取景, 自己动过画面后不再自动取景 (换基座标系除外). 默认优先用 `map` 作基座标系. 地图不参与 "同步视角"
+- 3D 没选过时默认全部 TF 话题. 视图为 rosz-ui 的 3D 场景 (与 ADP 回放同一套): `TFMessage` (`/tf` `/tf_static` 等) 与 `PointCloud2` 话题, 坐标系画成坐标轴, 名字与指向父坐标系的连线; 点云按其 frame 经 TF 树换算后画点 (有 `rgb` 字段时带色, 超过 20 万点等间隔抽取). 一切换算到 "基座标系" (默认最大那棵 TF 树的根, 可选); TF 取各边最新的一条, 不按点云时间戳插值. 3D 或地图视图看得见时就订阅全部 TF 话题 (换算要用). 视角只在打开或换了话题, 基座标系时取景一次, 数据更新不复位 ("重新取景" 可手动再取). 浏览器拿不到 WebGL 时只在视图内提示. 不显示机器人模型
+- 3D 与地图还画下列话题, 也都按各自的 frame 换算, 用最新的 TF (不看 `frame_locked`):
+  - `OccupancyGrid`: 话题名含 `costmap` 的用代价地图配色 (空闲透明, 内切青, 致命品红, 半透明叠在地图上), 其余用地图配色. 选了它就一并订 `<话题>_updates` (`map_msgs/OccupancyGridUpdate`) 并合并, 不必另选; 两路相互乱序时按消息时间戳定先后. 边长超过 8192 格的不画
+  - `Path`, `PolygonStamped` (折线), `PoseStamped` (箭头), `PoseWithCovarianceStamped` (箭头加 xy 平面的 95% 置信椭圆, xy 协方差全 0 不画椭圆). 话题行尾的 "数值" 另把它加进消息树与曲线
+  - `MarkerArray` 的 SPHERE, LINE_STRIP, ARROW: 按 ns 与 id 累积, 支持 DELETE, DELETEALL 与 lifetime (按接收时刻算, 有新消息到才会走到期); 其余类型不画并标出个数
 - transient_local 话题 (如 `/tf_static`) 订阅时先取各发布端缓存的历史 (rmw_zenoh 的 AdvancedPublisher 缓存, 深度为发布端 QoS 的 history depth), 所以晚于发布打开查看器也看得到; 同一话题的发布端 durability 不一时, 有一个 transient_local 即按 transient_local 订阅. 从未发布过的 transient_local 话题 (如没有过目标的 action `_action/status`) 自然取不到
+
+### 常驻与局域网访问
+
+```bash
+rosz view --no-open --listen 192.168.1.10 --port 7450 --layout layout.json   # 别的电脑打开 http://192.168.1.10:7450
+```
+
+- `--listen` 给监听的 IP (`0.0.0.0` 为全部网卡). 服务没有登录, 连得上这个地址的人都能看 router 上的全部话题; 目前只读, 不能发布也不能调服务. 传输是明文 HTTP, 不要对公网开放. 常驻时把 `--port` 写明, 免得端口被占用后换成随机的
+- 用 IP 或 `localhost` 打开, 用域名 (含 `.local`) 打开会被拒绝. 来自其他网页的 WebSocket 连接也拒绝. 两条检查 (见 `apps/view/src/access.rs`) 防的是别的网站借用户的浏览器连进来, 不是访问控制, 默认只听本机时也生效
+- 没人打开页面时只发现话题, 不订阅. 关掉页面即退订; 电脑断网或休眠时没有回应, 一分钟内也会断开并退订, 回来后刷新页面
+- `--layout` 给首次打开的默认布局, 也是 "恢复默认布局" 恢复成的排布. 首次打开指这个浏览器在这个地址上既没存过布局, 也没选过 (v0.5.0 及以前的) 3D 话题; 用过即存在浏览器里, 以后改文件不影响它. 文件在启动时读一次, 不是 JSON 就报错退出, 内容有误则在页面顶上提示并且不用
+
+```json
+{
+  "panels": {
+    "version": 1,
+    "views": {
+      "map": {
+        "type": "scene3d", "title": "地图", "projection": "top", "frame": "map", "frameFallback": true,
+        "layers": [{ "kind": "drawable", "name": "/map" }, { "kind": "drawable", "name": "/plan" }]
+      },
+      "scene3d": {
+        "type": "scene3d", "title": "3D", "frame": "map", "frameFallback": true,
+        "layers": [{ "kind": "transform" }, { "kind": "drawable", "name": "/points" }]
+      },
+      "message": { "type": "message", "title": "消息树", "layers": [{ "kind": "message", "name": "/odom" }] }
+    },
+    "layout": {
+      "type": "split", "direction": "row",
+      "children": [{ "type": "tabs", "views": ["map"], "size": 60 }, { "type": "tabs", "views": ["scene3d", "message"], "size": 40 }]
+    }
+  }
+}
+```
+
+`panels` 为面板区的布局描述 (schema 见 `packages/rosz-ui/src/views/catalog.ts`), 点话题树会把话题加进 id 为 `image` (图像) 与 `message` (消息树) 的视图. 3D 与地图视图都是 `scene3d` 类型, `"projection": "top"` 的是地图, id 用 `scene3d` 与 `map` (关掉后由话题行尾的按钮按这两个 id 重新打开; 没给的用内置默认). 图层用 `{"kind": "drawable", "name": "/话题"}` 按名选, `{"kind": "transform"}` 为全部 TF, `{"kind": "map"}` 为全部地图相关的; 都不给 `name` 的 `drawable` 为一切能画的. `frame` 配 `"frameFallback": true` 时为优先的基座标系, 它出现前自动选, 不配则只用它. `rotation` 为转正角度. 布局树没引用的视图先不打开.
+
+早期格式 (没发版过) 的顶层 `scene3d` 仍可用: `{"topics": ["/map", "/tf"], "frame": "map", "share": 0.8}`, `topics` 必填, `share` 为那一栏的宽度比例 (默认 0.4). 它换成右侧一栏的 3D 视图, `panels` 里没有 id 为 `map` 的视图时后面另叠默认的地图 (id `scene3d` 已被占用时 3D 另取一个). 两处都没有 3D 或地图视图的文件, 也照旧在右侧加一栏 (不要的给 `"scene3d": {"topics": []}`). 旧浏览器里存的排布与选过的 3D 话题, 打开时同样换成右侧一栏; 旧的存储键不删.
 
 后端与前端之间为 `foxglove.websocket.v1` 的子集 (见 `apps/view/src/protocol.rs`): 后端只转原始 CDR 不解码, 数据帧带后端 PC 时钟的接收时间, 前端以它为接收时刻; 解码与渲染在前端 (共享 UI 包 rosz-ui + rosz-wasm).
 
-背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像不挡在小消息前面.
+背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像不挡在小消息前面. `MarkerArray` 到前端后再排队限速解码 (`apps/view/web/src/paced.ts`), 至多占主线程约一半, 每路积压超过 0.3 秒丢最旧的, 计入同一提示.
 
 ## transient_local 的历史
 
@@ -465,9 +509,10 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 ## 开发与测试
 
 ```bash
-cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 191 个消息, 46 个服务 (各含请求/应答/事件) 与 3 个 action (各含全部派生类型) RIHS01 对照 rosidl
+cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 215 个消息, 67 个服务 (各含请求/应答/事件) 与 3 个 action (各含全部派生类型) RIHS01 对照 rosidl
 bindings/wasm/build.sh && node --test bindings/wasm/test/decode.test.mjs
 npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + eslint + vitest
+node --test apps/view/web/test/layout.test.ts              # 查看器: 旧存储的迁移, 专注模式 (Node 24+, 直接跑 TypeScript)
 ```
 
 前端 (WASM 包, rosz-ui, 查看器前端) 为仓库根的一个 npm workspace, 依赖装在根 `node_modules`, 锁文件为根 `package-lock.json`. WASM 包的 workspace 成员是 `bindings/wasm/pkg` (由 `build.sh` 生成), 所以 `npm install` 前须先 `bindings/wasm/build.sh`. rosz-ui 依赖本地 WASM 包, 查看器前端经 vite alias 与 tsconfig `paths` 直接用 rosz-ui 源码, 改解码或 UI 不用先发版.
@@ -490,12 +535,15 @@ docker rm -f rosz-jazzy
 
 换内置 `.msg` 后用 `scripts/jazzy/golden.sh` 重新生成金样本. 采集测试的额外发布端 (晚上线, transient_local, 发布进程重启) 为 `scripts/jazzy/publish_collect.py`, 由测试经 `docker exec` 拉起; SHM 告警测试用 `scripts/jazzy/shm_router.sh` 另起断网的容器 `<容器名>-shm` (docker 须允许 `--ulimit memlock=-1`), 测完即删; 服务测试的 rclpy 对端为 `scripts/jazzy/service.py`, 带 Receipt 回执的 erban 服务 (`messages/test/erban_interfaces`, 取自 erban-caring IDL 草案, 作为项目约定经 `on_failure` 填写的例子) 由测试调 `scripts/jazzy/erban_interfaces.sh` 在容器里现编 (几秒, 不进 setup.sh); schema 对照 `tests/e2e/message_schema.json` 用 `tests/e2e/gen_message_schema.py` 从 erban-caring 录制器重新生成 (用法见其开头).
 
-查看器前端须先构建, 产物 (`apps/view/web/dist`) 在编译 `rosz` 时编进二进制; 未构建时页面只提示先构建. 查看器协议不写自动化测试, 靠手动验收 (可用上面的 jazzy 容器发布):
+查看器前端须先构建, 产物 (`apps/view/web/dist`) 在编译 `rosz` 时编进二进制; 未构建时页面只提示先构建. 查看器的协议与界面不写自动化测试, 靠手动验收 (可用上面的 jazzy 容器发布):
 
 ```bash
 bindings/wasm/build.sh && npm install && npm run build -w rosz-view-web && cargo build --release -p rosz-cli
 target/release/rosz view --router tcp/127.0.0.1:7447
 # 3D 面板: 容器里另起 scripts/jazzy/publish_3d.py (static_transform_publisher, 动态 /tf, 两路点云; 用法见其开头), 过一会儿再开查看器
+# 导航图层: 容器里另起 scripts/jazzy/publish_nav.py (地图, 只发增量的代价地图, 路径, 足迹, 位姿, 点云, 各种 Marker, 同一位置不同高度的球, 数千个 Marker 的轨迹; 用法见其开头)
+# 专注模式的接口见 apps/view/web/src/focus.ts (还没有界面入口)
+# 量帧率要用真实显卡: 无头浏览器默认用 CPU 软渲染 (SwiftShader), 数字不能当真
 # 改前端时: 一边 rosz view --no-open 起后端, 一边在 apps/view/web 里 npm run dev (WebSocket 经代理转到 7450)
 # 查看器前端直接用 packages/rosz-ui 的源码, 改 rosz-ui 即时生效
 ```

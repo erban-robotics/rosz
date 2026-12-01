@@ -4,10 +4,11 @@ import { Component, type ComponentRef, type ReactNode, useCallback, useEffect, u
 import * as THREE from 'three'
 import { type TcpTrack, TARGET_OPACITY, trackColor } from './trajectory'
 import { sceneBounds } from './spatial-bounds'
-import { type Placer, PlacementContext, placeObject, usePlacement } from './placement'
+import { type Placer, PlacementContext, placeObject, TopViewContext, usePlacement } from './placement'
 import type { SceneLayer, SceneTransformLayer } from './scene-layers'
 import { SpatialLayer3d } from './SpatialLayer3d'
 import { type FrameResolver, resolveFrames } from './tf-tree'
+import { CursorCoordinates, TOP_CAMERA, TopCameraRig, TopSlab, topSlab } from './TopView'
 import { TrajectoryLayer } from './TrajectoryLayer'
 import { type PlaybackClock, useClockListener } from '../playback/use-playback'
 import { type SceneCamera, usePlaybackStore } from '../playback/store'
@@ -29,7 +30,12 @@ const MINIMUM_VIEW_RADIUS_METERS = 0.15
 const NO_LAYERS: SceneLayer[] = []
 const NO_TRANSFORMS: SceneTransformLayer[] = []
 // 场景z轴朝上
-const SCENE_UP: [number, number, number] = [0, 0, 1]
+const PERSPECTIVE_CAMERA = {
+  fov: CAMERA_FIELD_OF_VIEW_DEGREES,
+  near: CAMERA_NEAR_METERS,
+  far: CAMERA_FAR_METERS,
+  up: [0, 0, 1] as [number, number, number],
+}
 
 function isWebGLAvailable() {
   const canvas = document.createElement('canvas')
@@ -221,6 +227,8 @@ class SceneBoundary extends Component<{ resetKey: string; children: ReactNode },
  * 浏览器不支持WebGL或渲染出错时给出说明. 轨迹上自上次不连续 (跳转, 步进, 循环回绕, 切轴) 起走过的一段为尾迹, 实色描出.
  * 按需渲染 (`frameloop="demand"`): 播放, 拖动, 视角同步, 数据更新时才画一帧; `isActive`为false (所在面板被藏起) 时不随播放重画.
  * `syncCamera`为true时与其他开了同步的3D场景共用视角.
+ * `isTopView`为true时是俯视地图: 正交相机往下看, 只能平移, 缩放与转`rotation`度 (见`TopView.tsx`), 不参与同步视角, 不画地面网格与
+ * 原点坐标轴, 没有图层时也留着画布 (专注模式换图层不丢视角), 右下角显示光标处在`cursorFrame`里的坐标.
  */
 export function Scene3d({
   tracks,
@@ -231,6 +239,10 @@ export function Scene3d({
   discontinuity = 0,
   isActive = true,
   syncCamera = false,
+  isTopView = false,
+  rotation = 0,
+  isFocused = false,
+  cursorFrame = null,
 }: {
   tracks: TcpTrack[]
   layers?: SceneLayer[]
@@ -241,12 +253,17 @@ export function Scene3d({
   discontinuity?: number
   isActive?: boolean
   syncCamera?: boolean
+  isTopView?: boolean
+  rotation?: number
+  isFocused?: boolean
+  cursorFrame?: string | null
 }) {
+  const cursorRef = useRef<HTMLOutputElement>(null)
   const [isUnsupported] = useState(() => !isWebGLAvailable())
   const [reframes, setReframes] = useState(0)
   const lastFramesRef = useRef<FrameResolver | null>(null)
   const contentKey = [...tracks.map((track) => track.label), ...layers.map((layer) => layer.channel)].join('\n')
-  const framing = `${baseFrame}\n${reframes}\n${contentKey}`
+  const framing = `${baseFrame}\n${reframes}`
   const tracksRef = useRef(tracks)
   const layersRef = useRef(layers)
   useEffect(() => {
@@ -267,7 +284,7 @@ export function Scene3d({
     [transforms, baseFrame, clock],
   )
 
-  if (tracks.length === 0 && layers.length === 0)
+  if (!isTopView && tracks.length === 0 && layers.length === 0)
     return <p className="text-sm text-muted-foreground">没有可画的末端位置序列或空间图层</p>
   return (
     <div className="relative h-full min-h-0 min-w-0 overflow-hidden rounded-md border bg-surface-1">
@@ -276,44 +293,83 @@ export function Scene3d({
       ) : (
         <SceneBoundary resetKey={contentKey}>
           <Canvas
+            // 换投影即换相机, 整个重建
+            key={String(isTopView)}
             className="absolute inset-0"
             frameloop="demand"
             gl={{ antialias: true, alpha: true }}
-            camera={{
-              fov: CAMERA_FIELD_OF_VIEW_DEGREES,
-              near: CAMERA_NEAR_METERS,
-              far: CAMERA_FAR_METERS,
-              up: SCENE_UP,
-            }}
+            orthographic={isTopView}
+            camera={isTopView ? TOP_CAMERA : PERSPECTIVE_CAMERA}
           >
-            <gridHelper
-              args={[GRID_SIZE_METERS, GRID_DIVISIONS, GRID_CENTER_LINE_COLOR, GRID_LINE_COLOR]}
-              rotation-x={Math.PI / 2}
-            />
-            <axesHelper args={[AXIS_LENGTH_METERS]} />
-            <Placement
-              transforms={transforms}
-              baseFrame={baseFrame}
-              clock={clock}
-              isActive={isActive}
-              onPlace={onPlace}
-            >
-              {tracks.map((track, index) => (
-                <TrackFrame key={track.label} frame={track.frame}>
-                  <TrajectoryLayer
-                    track={track}
-                    color={trackColor(index)}
-                    clock={clock}
-                    discontinuity={discontinuity}
-                    isActive={isActive}
-                  />
-                </TrackFrame>
-              ))}
-              {layers.map((layer, index) => (
-                <SpatialLayer3d key={layer.channel} layer={layer} color={trackColor(tracks.length + index)} />
-              ))}
-            </Placement>
-            <CameraRig framing={framing} computeBounds={computeBounds} isActive={isActive} syncCamera={syncCamera} />
+            {!isTopView && (
+              <>
+                <gridHelper
+                  args={[GRID_SIZE_METERS, GRID_DIVISIONS, GRID_CENTER_LINE_COLOR, GRID_LINE_COLOR]}
+                  rotation-x={Math.PI / 2}
+                />
+                <axesHelper args={[AXIS_LENGTH_METERS]} />
+              </>
+            )}
+            <TopViewContext.Provider value={isTopView}>
+              <Placement
+                transforms={transforms}
+                baseFrame={baseFrame}
+                clock={clock}
+                isActive={isActive}
+                onPlace={onPlace}
+              >
+                {tracks.map((track, index) => {
+                  const content = (
+                    <TrackFrame key={track.label} frame={track.frame}>
+                      <TrajectoryLayer
+                        track={track}
+                        color={trackColor(index)}
+                        clock={clock}
+                        discontinuity={discontinuity}
+                        isActive={isActive}
+                      />
+                    </TrackFrame>
+                  )
+                  return isTopView ? (
+                    <TopSlab key={track.label} slab={topSlab('track', index)}>
+                      {content}
+                    </TopSlab>
+                  ) : (
+                    content
+                  )
+                })}
+                {layers.map((layer, layerIndex) => {
+                  const index = tracks.length + layerIndex
+                  const content = <SpatialLayer3d key={layer.channel} layer={layer} color={trackColor(index)} />
+                  return isTopView ? (
+                    <TopSlab key={layer.channel} slab={topSlab(layer.kind, index)}>
+                      {content}
+                    </TopSlab>
+                  ) : (
+                    content
+                  )
+                })}
+              </Placement>
+            </TopViewContext.Provider>
+            {isTopView ? (
+              <>
+                <TopCameraRig
+                  framing={framing}
+                  contentKey={contentKey}
+                  rotation={rotation}
+                  isFocused={isFocused}
+                  computeBounds={computeBounds}
+                />
+                <CursorCoordinates frame={cursorFrame} baseFrame={baseFrame} framesRef={lastFramesRef} outputRef={cursorRef} />
+              </>
+            ) : (
+              <CameraRig
+                framing={`${framing}\n${contentKey}`}
+                computeBounds={computeBounds}
+                isActive={isActive}
+                syncCamera={syncCamera}
+              />
+            )}
           </Canvas>
         </SceneBoundary>
       )}
@@ -325,6 +381,13 @@ export function Scene3d({
         >
           重新取景
         </button>
+      )}
+      {isTopView && (
+        <output
+          ref={cursorRef}
+          aria-label="光标坐标"
+          className="pointer-events-none absolute top-1 right-2 rounded-sm bg-surface-2/90 px-1 font-mono text-xs tabular-nums"
+        />
       )}
       <ul className="pointer-events-none absolute bottom-1 left-2 flex flex-wrap gap-x-3 text-xs">
         {tracks.map((track, index) => (
