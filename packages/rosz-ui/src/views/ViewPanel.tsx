@@ -217,8 +217,16 @@ export function ViewPanel({ viewId }: { viewId: string }) {
   }
   return (
     <section aria-label={viewTitle(view)} className="absolute inset-0 flex min-h-0 flex-col gap-1 bg-surface-1 p-1">
-      {focused ? (
-        <p className="px-1 text-xs text-foreground-secondary">专注模式: {focused.map(describeBinding).join(', ')}</p>
+      {focused && stored ? (
+        // 图层开关藏起但仍占位: 画布大小不变, 进出专注模式画面不跳
+        <div className="relative shrink-0">
+          <div className="invisible">
+            <LayerBar viewId={viewId} view={stored} catalog={catalog} />
+          </div>
+          <p className="absolute inset-0 truncate px-1 text-xs text-foreground-secondary">
+            专注模式: {focused.map(describeBinding).join(', ')}
+          </p>
+        </div>
       ) : (
         <LayerBar viewId={viewId} view={view} catalog={catalog} />
       )}

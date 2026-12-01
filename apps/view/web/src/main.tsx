@@ -132,9 +132,9 @@ function Workspace({ viewer }: { viewer: Viewer }) {
       <DropNotice viewer={viewer} />
       <TopicSearch catalog={catalog} selected={selected} onPick={pick} renderAction={renderAction} />
       <div className="flex min-h-0 flex-1 gap-2 p-2">
-        <div className="flex w-80 shrink-0 flex-col gap-1">
+        <div className="flex w-96 shrink-0 flex-col gap-1">
           <p className="text-xs text-muted-foreground">点话题加进面板, 再点移出 · Ctrl+K 搜索</p>
-          <p className="text-xs text-muted-foreground">行尾实心按钮为正在画它的视图, 点行等于点亮边的按钮</p>
+          <p className="text-xs text-muted-foreground">行尾实心按钮为正在画它的视图 (淡色在后面的标签页), 点行等于点亮边的</p>
           <ChannelList
             state={dataSource.state}
             selected={selected}

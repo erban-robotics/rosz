@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { createGridMerger } from './grid-merge'
+import { createGridMerger, halveGrid } from './grid-merge'
 
 // 2x2栅格, 全空闲
 function full(stamp: number, width = 2) {
@@ -42,4 +42,21 @@ test('越出全量范围或数据不足的增量不写, 换了尺寸的全量到
   expect(merger.applyUpdate(update(2, 0, 0, 2, 1, [7]))).toBeNull()
   expect(merger.applyUpdate(update(4, 2, 1, 1, 1, [40]))).toBeNull()
   expect(merger.applyFull(full(3, 3)).data).toEqual(new Int8Array([0, 0, 0, 0, 0, 40]))
+})
+
+test('逐级缩小时一格厚的墙一直在, 边长为奇数时最后一行一列也不漏; 约定之外的值算未知', () => {
+  const [width, height] = [7, 5]
+  const data = new Int8Array(width * height)
+  for (let y = 0; y < height; y += 1) data[y * width + width - 1] = 100
+  data[0] = 120
+  const levels = []
+  for (let level = { width, height, data }; level.width > 1 || level.height > 1; ) {
+    level = halveGrid(level)
+    levels.push(level)
+  }
+  expect(levels.map((level) => [level.width, level.height, [...level.data]])).toEqual([
+    [3, 2, [0, 0, 100, 0, 0, 100]],
+    [1, 1, [100]],
+  ])
+  expect([...halveGrid({ width: 2, height: 1, data: new Int8Array([120, -1]) }).data]).toEqual([-1])
 })

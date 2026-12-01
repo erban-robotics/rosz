@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useContext, useEffect, useRef } from 'react'
 import * as THREE from 'three'
-import { type GridSample, MAX_GRID_SIDE } from './grid-merge'
-import { placeObject, type Placer, poseMatrix, usePlacement } from './placement'
+import { type GridSample, halveGrid, MAX_GRID_SIDE } from './grid-merge'
+import { placeObject, type Placer, poseMatrix, TopViewContext, usePlacement } from './placement'
 import { type GridPalette, indexAtOrBefore, type SceneGridLayer } from './scene-layers'
 
 // 占据值: 100为占据 (代价地图的致命障碍), 99为代价地图的内切障碍, -1 (按无符号字节为255) 为未知
@@ -54,33 +54,58 @@ function drawOrder(palette: GridPalette, { width, height, resolution }: GridSamp
 
 type GridMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
 
-// 把栅格按配色写进平面的贴图; 尺寸不变时贴图原地改写
-function paint(mesh: GridMesh, grid: GridSample, palette: GridPalette) {
-  const { width, height, data } = grid
+type Level = { width: number; height: number; data: Uint8Array }
+
+function createLevel(width: number, height: number): Level {
+  return { width, height, data: new Uint8Array(width * height * 4) }
+}
+
+// 各级贴图的尺寸, 每级长宽减半到1x1
+function createLevels(width: number, height: number) {
+  const levels = [createLevel(width, height)]
+  for (let last = levels[0]; last.width > 1 || last.height > 1; last = levels.at(-1)!)
+    levels.push(createLevel(Math.max(last.width >> 1, 1), Math.max(last.height >> 1, 1)))
+  return levels
+}
+
+function colorize(level: Level, data: Int8Array, table: Uint32Array) {
+  const pixels = new Uint32Array(level.data.buffer)
+  const cells = new Uint8Array(data.buffer, data.byteOffset, data.length)
+  for (let index = 0; index < cells.length; index += 1) pixels[index] = table[cells[index]]
+}
+
+// 把栅格按配色写进平面的贴图; 尺寸不变时贴图原地改写. 俯视地图的多级贴图自己逐级缩 (见`halveGrid`), 3D场景由显卡取平均
+function paint(mesh: GridMesh, grid: GridSample, palette: GridPalette, isTopView: boolean) {
+  const { width, height } = grid
   mesh.renderOrder = drawOrder(palette, grid)
   let texture = mesh.material.map as THREE.DataTexture | null
   if (texture?.image.width !== width || texture.image.height !== height) {
     texture?.dispose()
-    texture = new THREE.DataTexture(new Uint8Array(width * height * 4), width, height)
+    const levels = isTopView ? createLevels(width, height) : [createLevel(width, height)]
+    texture = new THREE.DataTexture(levels[0].data, width, height)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.magFilter = THREE.NearestFilter
     texture.minFilter = THREE.LinearMipmapLinearFilter
-    texture.generateMipmaps = true
+    texture.generateMipmaps = !isTopView
+    if (isTopView) texture.mipmaps = levels as unknown as typeof texture.mipmaps
     mesh.material.map = texture
     mesh.material.needsUpdate = true
   }
-  const pixels = new Uint32Array((texture.image.data as Uint8Array).buffer)
-  const cells = new Uint8Array(data.buffer, data.byteOffset, data.length)
-  const table = COLOR_TABLES[palette]
-  for (let index = 0; index < cells.length; index += 1) pixels[index] = table[cells[index]]
+  const levels = isTopView ? (texture.mipmaps as unknown as Level[]) : [texture.image as unknown as Level]
+  let cells: { width: number; height: number; data: Int8Array } = grid
+  levels.forEach((level, index) => {
+    if (index > 0) cells = halveGrid(cells)
+    colorize(level, cells.data, COLOR_TABLES[palette])
+  })
   texture.needsUpdate = true
 }
 
 /**
- * 栅格: 按配色换成RGBA贴图画在平面上. 放大看是清楚的格子, 缩小看用多级贴图, 一格厚的墙不会闪没.
+ * 栅格: 按配色换成RGBA贴图画在平面上. 放大看是清楚的格子, 缩小看用多级贴图; 俯视地图缩小后一格厚的墙也不淡掉.
  * 不写深度并略往后推, 地面上的线与图形总画在它上面
  */
 export function GridLayer3d({ layer }: { layer: SceneGridLayer }) {
+  const isTopView = useContext(TopViewContext)
   const meshRef = useRef<GridMesh>(null)
   const shownRef = useRef<{ grid: GridSample; palette: GridPalette } | null>(null)
   useEffect(() => {
@@ -99,9 +124,9 @@ export function GridLayer3d({ layer }: { layer: SceneGridLayer }) {
       placeObject(mesh, poseMatrix(grid.origin.position, grid.origin.orientation, size).premultiply(base))
       if (shownRef.current?.grid === grid && shownRef.current.palette === layer.palette) return
       shownRef.current = { grid, palette: layer.palette }
-      paint(mesh, grid, layer.palette)
+      paint(mesh, grid, layer.palette, isTopView)
     },
-    [layer],
+    [layer, isTopView],
   )
   usePlacement(place)
   return (

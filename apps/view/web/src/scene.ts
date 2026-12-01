@@ -26,7 +26,7 @@ export function readLegacyScene(): LegacyScene {
   }
 }
 
-/** 一个 3D 或地图视图. `isOpen` 为在布局里, `isVisible` 为开着且没被同组别的标签页挡住; `topics` 为它正在画的话题 */
+/** 一个 3D 或地图视图. `isOpen` 为在布局里, `isVisible` 为开着且没被同组别的标签页挡住; `topics` 为它选了的话题 (看得见才画, 才订阅) */
 export type SceneTarget = {
   id: string
   title: string

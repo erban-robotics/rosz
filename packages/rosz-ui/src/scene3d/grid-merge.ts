@@ -108,3 +108,26 @@ export function createGridMerger() {
 }
 
 export type GridMerger = ReturnType<typeof createGridMerger>
+
+// 占据值的上限, 超出的 (约定之外) 按未知
+const MAXIMUM_CELL = 100
+const UNKNOWN_CELL = -1
+
+/**
+ * 栅格长宽各缩一半 (向下取整, 至少1), 每块取占据值最大的, 未知最小: 逐级缩小时一格厚的墙不会像取平均那样淡掉.
+ * 边长为奇数时最后一块多含一行或一列
+ */
+export function halveGrid({ width, height, data }: { width: number; height: number; data: Int8Array }) {
+  const halfWidth = Math.max(width >> 1, 1)
+  const halfHeight = Math.max(height >> 1, 1)
+  const half = new Int8Array(halfWidth * halfHeight).fill(UNKNOWN_CELL)
+  for (let y = 0; y < height; y += 1) {
+    const row = Math.min(y >> 1, halfHeight - 1) * halfWidth
+    for (let x = 0; x < width; x += 1) {
+      const value = data[y * width + x]
+      const at = row + Math.min(x >> 1, halfWidth - 1)
+      if (value <= MAXIMUM_CELL && value > half[at]) half[at] = value
+    }
+  }
+  return { width: halfWidth, height: halfHeight, data: half }
+}

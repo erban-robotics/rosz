@@ -2,10 +2,10 @@
 
 用法 (先 scripts/jazzy/setup.sh 并在容器里起 rmw_zenohd, 见 start.sh; 不必起 publish.py):
     docker exec -d rosz-jazzy bash -c 'source /env.sh;
-        exec python3 /rosz/scripts/jazzy/publish_nav.py [--markers 3800] [--marker-rate 20] > /tmp/publish_nav.log 2>&1'
-过一会儿再开 `rosz view`, 把下列话题点进 3D 面板.
+        exec python3 /rosz/scripts/jazzy/publish_nav.py [--markers 3800] [--marker-rate 20] [--room 12 8] > /tmp/publish_nav.log 2>&1'
+过一会儿再开 `rosz view`, 把下列话题点进地图或 3D. `--room 49.3 34` 即 986 x 680 格的大地图.
 
-话题 (坐标系 map -> odom -> base_link, base_link 在 12 x 8 m 的房间里每 20 秒转一圈):
+话题 (坐标系 map -> odom -> base_link, base_link 在房间 (默认 12 x 8 m) 里每 20 秒转一圈):
 - /map                              OccupancyGrid, transient_local, 只发一次: 一格厚的外墙, 右上角一块未知, 左下角一小块占据
                                     (认方向用), 原点带 10 度旋转
 - /global_costmap/costmap           OccupancyGrid, transient_local: 首次与订阅数变化时才发全量
@@ -16,6 +16,9 @@
 - /local_costmap/published_footprint, /polygon_stop    PolygonStamped 10 Hz, 坐标系 odom / base_link
 - /goal_pose                        PoseStamped 1 Hz
 - /pose                             PoseWithCovarianceStamped 10 Hz: x 方向标准差 0.3 m, y 方向 0.1 m, 相关系数 0.5
+- /visualization_cloud              PointCloud2 2 Hz, 坐标系 base_link: 5000 点, 四面高 2.5 m 的墙, 按高度着色
+- /view/heights                     MarkerArray 1 Hz: 查俯视有没有透视偏移. 每列的球同一平面位置, 高度为 -1, 0, 1.5, 3 m, 越高越小,
+                                    俯视时应为同心圆 (红, 黄, 绿, 蓝由外到内), 另有一条绕着底座画的 LINE_STRIP (宽 0.1 m, 高 2 m)
 - /view/markers                     MarkerArray 1 Hz: 静态的红球, 黄色 LINE_STRIP, 逐点变色的 LINE_STRIP, 两种写法的 ARROW,
                                     有效期 0.5 秒的蓝球 (每秒闪一次), 单双秒增删的绿球, 不支持的 CUBE
 - /trajectories                     MarkerArray: 仿 MPPI 候选轨迹, 每点一个 SPHERE (--markers 个, --marker-rate Hz, 预先序列化)
@@ -38,12 +41,12 @@ from rclpy.event_handler import PublisherEventCallbacks
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.serialization import serialize_message
+from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import ColorRGBA, Header
 from tf2_msgs.msg import TFMessage
 from visualization_msgs.msg import Marker, MarkerArray
 
 RESOLUTION = 0.05
-ROOM = (12.0, 8.0)
 ORBIT_RADIUS = 2.5
 ORBIT_SECONDS = 20.0
 FOOTPRINT = [(0.35, 0.25), (0.35, -0.25), (-0.35, -0.25), (-0.35, 0.25)]
@@ -53,6 +56,10 @@ LATCHED = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
 TRAJECTORY_POINTS = 19
 # 预先序列化的轨迹帧数, 循环发
 TRAJECTORY_FRAMES = 20
+CLOUD_POINTS = 5000
+# 高度测试各列的平面位置 (米), 与一列里由低到高各球的高度, 直径 (米) 与颜色
+HEIGHT_COLUMNS = [(-5.0, -3.0), (0.0, 0.0), (5.0, -3.0), (5.0, 1.0)]
+HEIGHT_SPHERES = [(-1.0, 0.8, (1.0, 0.1, 0.1)), (0.0, 0.6, (1.0, 0.9, 0.0)), (1.5, 0.4, (0.1, 0.9, 0.2)), (3.0, 0.2, (0.2, 0.4, 1.0))]
 
 
 def yaw_quaternion(yaw):
@@ -93,9 +100,25 @@ def costmap_window(phase):
     return cost.astype(np.int8)
 
 
+def wall_cloud():
+    """四面墙的点云: x, y, z 与打包的颜色 (蓝低红高)."""
+    random = np.random.default_rng(0)
+    along, height = random.uniform(-2.0, 2.0, CLOUD_POINTS), random.uniform(0.0, 2.5, CLOUD_POINTS)
+    side = np.arange(CLOUD_POINTS) % 4
+    x = np.choose(side, [along, along, 2.0, -2.0])
+    y = np.choose(side, [2.0, -2.0, along, along])
+    level = (height / 2.5 * 255).astype(np.uint32)
+    points = np.empty(CLOUD_POINTS, dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("rgb", "<u4")])
+    points["x"], points["y"], points["z"], points["rgb"] = x, y, height, (level << 16) | (255 - level)
+    fields = [PointField(name=name, offset=4 * i, datatype=PointField.FLOAT32, count=1) for i, name in enumerate(points.dtype.names)]
+    return PointCloud2(height=1, width=CLOUD_POINTS, fields=fields, point_step=points.itemsize,
+                       row_step=points.nbytes, is_dense=True, data=points.tobytes())
+
+
 class Publisher(Node):
-    def __init__(self, marker_count, marker_rate):
+    def __init__(self, marker_count, marker_rate, room):
         super().__init__("rosz_view_nav_publisher")
+        self.room = room
         self.start = self.get_clock().now()
         self.tf = self.create_publisher(TFMessage, "/tf", 10)
         self.map = self.create_publisher(OccupancyGrid, "/map", LATCHED)
@@ -114,7 +137,11 @@ class Publisher(Node):
         self.collision = self.create_publisher(CollisionMonitorState, "/collision_monitor_state", 1)
         self.trajectories = self.create_publisher(MarkerArray, "/trajectories", 1)
 
-        self.costs = np.zeros((int(ROOM[1] / RESOLUTION), int(ROOM[0] / RESOLUTION)), np.int8)
+        self.cloud = self.create_publisher(PointCloud2, "/visualization_cloud", 1)
+        self.heights = self.create_publisher(MarkerArray, "/view/heights", 1)
+        self.cloud_message = wall_cloud()
+
+        self.costs = np.zeros((int(self.room[1] / RESOLUTION), int(self.room[0] / RESOLUTION)), np.int8)
         self.costs[:40, :40] = -1
         self.publish_map()
         self.marker_tick = 0
@@ -139,13 +166,13 @@ class Publisher(Node):
         return Header(stamp=self.get_clock().now().to_msg(), frame_id=frame)
 
     def publish_map(self):
-        cells = np.zeros((int(ROOM[1] / RESOLUTION), int(ROOM[0] / RESOLUTION)), np.int8)
+        cells = np.zeros((int(self.room[1] / RESOLUTION), int(self.room[0] / RESOLUTION)), np.int8)
         cells[[0, -1], :] = 100
         cells[:, [0, -1]] = 100
         cells[-50:-1, -70:-1] = -1
         cells[10:20, 10:40] = 100
         yaw = math.radians(10)
-        (x, y), = transform([(-ROOM[0] / 2, -ROOM[1] / 2)], 0.0, 0.0, yaw)
+        (x, y), = transform([(-self.room[0] / 2, -self.room[1] / 2)], 0.0, 0.0, yaw)
         self.map.publish(grid(self.header("map"), cells, pose_at(x, y, yaw)))
 
     def tick_tf(self):
@@ -174,25 +201,40 @@ class Publisher(Node):
         x, y, _ = robot_pose(self.seconds())
         window = costmap_window(self.seconds() * 2)
         size = window.shape[0]
-        column = int((x + ROOM[0] / 2) / RESOLUTION) - size // 2
-        row = int((y + ROOM[1] / 2) / RESOLUTION) - size // 2
+        column = int((x + self.room[0] / 2) / RESOLUTION) - size // 2
+        row = int((y + self.room[1] / 2) / RESOLUTION) - size // 2
         self.costs[row:row + size, column:column + size] = window
         if self.needs_full:
             self.needs_full = False
             self.get_logger().info("发全局代价地图全量")
-            self.global_costmap.publish(grid(self.header("map"), self.costs, pose_at(-ROOM[0] / 2, -ROOM[1] / 2)))
+            self.global_costmap.publish(grid(self.header("map"), self.costs, pose_at(-self.room[0] / 2, -self.room[1] / 2)))
         elif self.global_updates.get_subscription_count() > 0:
             self.global_updates.publish(OccupancyGridUpdate(
                 header=self.header("map"), x=column, y=row, width=size, height=size, data=window.ravel().tolist()))
 
     def tick_local(self):
+        self.cloud_message.header = self.header("base_link")
+        self.cloud.publish(self.cloud_message)
         x, y, _ = robot_pose(self.seconds())
         origin = [round((v - 1.5) / RESOLUTION) * RESOLUTION for v in (x, y)]
         self.local_costmap.publish(grid(self.header("odom"), costmap_window(-self.seconds()), pose_at(*origin)))
 
+    def publish_heights(self, header):
+        markers = []
+        for column, (x, y) in enumerate(HEIGHT_COLUMNS):
+            for level, (z, size, color) in enumerate(HEIGHT_SPHERES):
+                markers.append(Marker(header=header, ns="heights", id=10 * column + level, type=Marker.SPHERE,
+                                      pose=pose_at(x, y, z=z), scale=Vector3(x=size, y=size, z=size),
+                                      color=ColorRGBA(r=color[0], g=color[1], b=color[2], a=1.0)))
+            square = [Point(x=dx, y=dy) for dx, dy in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)]]
+            markers.append(Marker(header=header, ns="heights", id=10 * column + 9, type=Marker.LINE_STRIP, points=square,
+                                  pose=pose_at(x, y, z=2.0), scale=Vector3(x=0.1), color=ColorRGBA(r=1.0, g=0.5, b=0.0, a=1.0)))
+        self.heights.publish(MarkerArray(markers=markers))
+
     def tick_slow(self):
         seconds = self.seconds()
         header = self.header("map")
+        self.publish_heights(header)
         poses = [pose_at(*robot_pose(seconds + ORBIT_SECONDS / 2 * i / 100)) for i in range(101)]
         self.plan.publish(Path(header=header, poses=[PoseStamped(header=header, pose=pose) for pose in poses]))
         self.goal.publish(PoseStamped(header=header, pose=poses[-1]))
@@ -248,9 +290,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--markers", type=int, default=3800, help="/trajectories 每条的 Marker 数, 0 为不发")
     parser.add_argument("--marker-rate", type=float, default=20, help="/trajectories 的频率 (Hz)")
+    parser.add_argument("--room", type=float, nargs=2, default=[12.0, 8.0], metavar=("X", "Y"), help="房间大小 (米), 格子 5 厘米")
     args = parser.parse_args()
     rclpy.init()
-    rclpy.spin(Publisher(args.markers, args.marker_rate))
+    rclpy.spin(Publisher(args.markers, args.marker_rate, args.room))
 
 
 if __name__ == "__main__":
