@@ -172,17 +172,19 @@ function PointsLayer3d({ layer, color }: { layer: ScenePointsLayer; color: strin
       if (!object) return
       const sample = layer.samples[indexAtOrBefore(layer.samples, time)]
       placeObject(object, sample ? frames.matrixOf(sample.points.frame) : null)
-      if (!sample || shownRef.current === sample.points) return
+      if (!sample) return
+      const material = object.material as THREE.PointsMaterial
+      // 图层颜色变了 (增减图层) 时React会把它设回材质, 每次都要换回来, 否则与点自带的颜色相乘
+      material.color.set(sample.points.colors ? 0xffffff : color)
+      if (shownRef.current === sample.points) return
       shownRef.current = sample.points
       const { positions, colors } = sample.points
       const geometry = new THREE.BufferGeometry()
       geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
       if (colors) geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
       replaceGeometry(object, geometry)
-      const material = object.material as THREE.PointsMaterial
       if (material.vertexColors !== (colors !== null)) {
         material.vertexColors = colors !== null
-        material.color.set(colors ? 0xffffff : color)
         material.needsUpdate = true
       }
     },
