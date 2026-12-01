@@ -45,7 +45,7 @@ import {
   viewTitle,
 } from './layout-model'
 import { axisTimeline } from './axis-timeline'
-import { ViewCompositionContext, type ViewFocus, type ViewPosePicking } from './view-context'
+import { ViewCompositionContext, type ViewFocus, type ViewGridEditing, type ViewPosePicking } from './view-context'
 import { ViewPanel } from './ViewPanel'
 
 // 分割线, tab, 拖放提示的样式在index.css的"视图区"一段, 按Workspace的data属性写
@@ -183,6 +183,7 @@ export function ViewComposition({
   error = null,
   focus,
   posePicking,
+  gridEditing,
 }: {
   dataSource: DataSource
   playback: Playback
@@ -199,6 +200,8 @@ export function ViewComposition({
   focus?: ViewFocus
   // 在指定的俯视地图视图里点选位姿, 撤掉即退出. 点选时左键与单指不平移. 内容由调用方持有, 每次给新对象也不打断正在拖的
   posePicking?: ViewPosePicking
+  // 在指定的俯视地图视图里编辑栅格, 撤掉即退出, 约定同`posePicking`; 两者只给一个
+  gridEditing?: ViewGridEditing
 }) {
   const isLive = dataSource.state.mode() === 'live'
   const catalog = useCatalog(dataSource.state)
@@ -300,8 +303,8 @@ export function ViewComposition({
   }
 
   const context = useMemo(
-    () => ({ timeline, playback, views, setBindingVisible, updateView, focus, posePicking }),
-    [timeline, playback, views, setBindingVisible, updateView, focus, posePicking],
+    () => ({ timeline, playback, views, setBindingVisible, updateView, focus, posePicking, gridEditing }),
+    [timeline, playback, views, setBindingVisible, updateView, focus, posePicking, gridEditing],
   )
 
   if (error) return <FailureAlert title="数据加载失败" error={error} />

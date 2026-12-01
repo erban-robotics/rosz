@@ -130,6 +130,8 @@ const playback = useLivePlayback(dataSource)
 - 俯视地图: `projection` 为 `top` (视图描述与 `Scene3dView` 都有, 缺省 `perspective`) 时换成沿基座标系 z 轴往下看的正交相机, 只能平移, 缩放与转 `rotation` 度 (画面逆时针, 只转显示), 显示光标处的坐标, 不画地面网格与原点坐标轴, 不参与同步视角 (正交与透视的视角不能互换). 各类图层按种类分段叠放 (见 `src/scene3d/TopView.tsx`), 不受真实高度影响; `LineMaterial` 按米定宽的算法假定透视相机, 地图里随缩放换算成像素宽. 栅格缩小时用自备的多级贴图, 逐级取占据值最大的 (未知最小) 且不插值, 一格厚的墙不会消失或变淡 (比实际粗). 坐标轴在屏幕上有最短长度. 人动过画面后换图层不再取景
 - 视图绑定除通道自身的种类外, 另有 `drawable` (3D 场景能画的任意通道, 一般配 `name`) 与 `map` (栅格, 路径, 多边形, 位姿, 见 `isMapChannel`); 它们只在布局里写了才有, 自动排布与 "添加视图" 不用. `toggleChannel` 在场景视图里增删一个通道. `frameFallback` 为 true 时 `frame` 只是优先用的
 - 专注模式: `ViewComposition` 的 `focus` (视图 id -> 绑定) 让指定的场景视图暂时只显示这些绑定选中的通道 (可以是它没选的), 撤掉即恢复; 状态由调用方持有, 不写进视图表与本地存储. 俯视地图此时不重新取景
+- 编辑栅格: `ViewComposition` 的 `gridEditing` (`viewId` 指定哪个俯视地图) 或 `Scene3dView` 的 `gridEditing`, 不能与 `posePicking` 同时给. `channel` 指定编辑哪个栅格, `grid` 代替它显示, 由调用方给出编辑结果 (`applyGridEdits`, 只改副本). 框选与笔迹经 `onSelect` 与 `onStroke` 给出, 都是格坐标 (见 `src/scene3d/grid-edit.ts` 开头), 不受转正, 平移缩放与基座标系影响; `gridChanges` 给出两张图之间改了的格. 那个栅格没画出来时不能编辑
+- 自动转正: 俯视地图里有配色为 `map` 的栅格时左上角有按钮, 按墙的方向算出角度, 经 `onRotationChange` 交出
 - 点选位姿: `ViewComposition` 的 `posePicking` (`viewId` 指定哪个俯视地图) 或 `Scene3dView` 的 `posePicking`. 按下定位置, 拖动定朝向 (画箭头预览), 松开时 `onPick` 给出 `PlanarPose`. 坐标系为第一张显示着的地图 (配色为 `map` 的栅格) 的, 位置与朝向都换算到它里面, 不受转正, 平移缩放与基座标系影响; 换算不了, 拖得太短或被打断时不取, 由 `onFail` 说明原因. 点选时左键与单指不平移, 中键, 右键, 滚轮与双指照旧, 拖动中地图一概不动. 撤掉 `posePicking` 即退出, 没松开的作废, 平移恢复原样
 - 透视视角的取景只在换了图层或基座标系后内容首次非空时做一次, 数据更新不复位视角, 右上角 "重新取景" 手动再取; 包围盒抽样计算 (每图层至多 64 条样本, 每帧至多 2000 点)
 - 实时数据源下视图为所画通道与全部坐标变换通道设需求窗口 (适配器据此订阅), 面板藏起时清掉; 离线不设, 由适配器照常写入
