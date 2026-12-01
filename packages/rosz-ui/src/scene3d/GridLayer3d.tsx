@@ -52,6 +52,13 @@ function drawOrder(palette: GridPalette, { width, height, resolution }: GridSamp
   return (palette === 'costmap' ? -1 : -2) - area / (1 + area)
 }
 
+// 俯视地图: 取格子不小于一个像素的那级贴图里最近的一格 (偏半级后四舍五入即向上取整), 墙总有整像素的原色. 若按相邻格与相邻级
+// 插值, 一格厚的墙会和旁边的空闲混成接近空闲的颜色; 若取更细的一级, 像素之间会漏掉墙
+function sampleCoarserLevel(shader: { fragmentShader: string }) {
+  const sampling = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vMapUv )', 'texture2D( map, vMapUv, 0.5 )')
+  shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', sampling)
+}
+
 type GridMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>
 
 type Level = { width: number; height: number; data: Uint8Array }
@@ -74,7 +81,7 @@ function colorize(level: Level, data: Int8Array, table: Uint32Array) {
   for (let index = 0; index < cells.length; index += 1) pixels[index] = table[cells[index]]
 }
 
-// 把栅格按配色写进平面的贴图; 尺寸不变时贴图原地改写. 俯视地图的多级贴图自己逐级缩 (见`halveGrid`), 3D场景由显卡取平均
+// 把栅格按配色写进平面的贴图; 尺寸不变时贴图原地改写. 俯视地图的多级贴图自己逐级缩 (见`halveGrid`), 3D场景由显卡取平均并插值
 function paint(mesh: GridMesh, grid: GridSample, palette: GridPalette, isTopView: boolean) {
   const { width, height } = grid
   mesh.renderOrder = drawOrder(palette, grid)
@@ -85,7 +92,7 @@ function paint(mesh: GridMesh, grid: GridSample, palette: GridPalette, isTopView
     texture = new THREE.DataTexture(levels[0].data, width, height)
     texture.colorSpace = THREE.SRGBColorSpace
     texture.magFilter = THREE.NearestFilter
-    texture.minFilter = THREE.LinearMipmapLinearFilter
+    texture.minFilter = isTopView ? THREE.NearestMipmapNearestFilter : THREE.LinearMipmapLinearFilter
     texture.generateMipmaps = !isTopView
     if (isTopView) texture.mipmaps = levels as unknown as typeof texture.mipmaps
     mesh.material.map = texture
@@ -138,6 +145,7 @@ export function GridLayer3d({ layer }: { layer: SceneGridLayer }) {
         polygonOffset
         polygonOffsetFactor={1}
         polygonOffsetUnits={1}
+        {...(isTopView && { onBeforeCompile: sampleCoarserLevel })}
       />
     </mesh>
   )

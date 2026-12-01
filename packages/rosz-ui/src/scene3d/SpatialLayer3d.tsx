@@ -1,8 +1,9 @@
 import { Html } from '@react-three/drei'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame } from '@react-three/fiber'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { GridLayer3d } from './GridLayer3d'
-import { placeObject, type Placer, usePlacement } from './placement'
+import { placeObject, type Placer, TopViewContext, usePlacement } from './placement'
 import {
   indexAtOrBefore,
   type PointsFrame,
@@ -17,6 +18,8 @@ import type { FrameResolver } from './tf-tree'
 
 // 位姿与坐标变换的坐标轴长 (米), 比原点坐标轴短, 免得混淆
 const POSE_AXIS_LENGTH_METERS = 0.06
+// 俯视地图按房间大小看, 坐标轴在屏幕上至少这么长 (像素)
+const MINIMUM_AXIS_PIXELS = 24
 // 坐标系到其父坐标系的连线
 const LINK_COLOR = 0x8a8a8a
 // 点的屏幕尺寸 (像素), 不随远近缩放; 3D关键点画得大些
@@ -48,11 +51,22 @@ function setLinks(links: THREE.LineSegments, segments: number[]) {
   links.geometry.setDrawRange(0, segments.length / 3)
 }
 
+// 一组短坐标轴, 父物体定位姿
+function PoseAxes() {
+  const isTopView = useContext(TopViewContext)
+  const axesRef = useRef<THREE.AxesHelper>(null)
+  useFrame(({ camera }) => {
+    if (isTopView) axesRef.current?.scale.setScalar(Math.max(MINIMUM_AXIS_PIXELS / (POSE_AXIS_LENGTH_METERS * camera.zoom), 1))
+  })
+  return <axesHelper ref={axesRef} args={[POSE_AXIS_LENGTH_METERS]} />
+}
+
 /**
  * 坐标变换: 该时刻有变换的各子坐标系与其父坐标系画一组短坐标轴并标名字, 子到父画连线. 坐标系集合变了才经React重渲,
- * 位姿直接写矩阵.
+ * 位姿直接写矩阵. 俯视地图里名字带底色, 落在近白的地图上也看得清.
  */
 function TransformLayer3d({ layer }: { layer: SceneTransformLayer }) {
+  const isTopView = useContext(TopViewContext)
   const index = useMemo(() => transformIndex(layer), [layer])
   const [shown, setShown] = useState<string[]>([])
   const groups = useRef(new Map<string, THREE.Group>())
@@ -111,9 +125,9 @@ function TransformLayer3d({ layer }: { layer: SceneTransformLayer }) {
       <primitive object={links} />
       {shown.map((frame) => (
         <group key={frame} ref={(group) => attach(frame, group)} matrixAutoUpdate={false}>
-          <axesHelper args={[POSE_AXIS_LENGTH_METERS]} />
+          <PoseAxes />
           <Html
-            className="pointer-events-none font-mono text-[11px] whitespace-nowrap text-foreground-secondary"
+            className={`pointer-events-none font-mono text-[11px] whitespace-nowrap text-foreground-secondary ${isTopView ? 'rounded-sm bg-surface-2/90 px-1' : ''}`}
             style={{ transform: 'translate(4px, -50%)' }}
           >
             {frame}
@@ -126,7 +140,7 @@ function TransformLayer3d({ layer }: { layer: SceneTransformLayer }) {
 
 // 位姿: 在该时刻的位置与朝向画一组短坐标轴
 function PoseLayer3d({ layer }: { layer: ScenePoseLayer }) {
-  const axesRef = useRef<THREE.AxesHelper>(null)
+  const groupRef = useRef<THREE.Group>(null)
   const place = useCallback<Placer>(
     (time, frames) => {
       const sample = layer.samples[indexAtOrBefore(layer.samples, time)]
@@ -136,12 +150,16 @@ function PoseLayer3d({ layer }: { layer: ScenePoseLayer }) {
         new THREE.Matrix4()
           .compose(new THREE.Vector3(...sample.position), new THREE.Quaternion(...sample.orientation), new THREE.Vector3(1, 1, 1))
           .premultiply(base)
-      placeObject(axesRef.current, pose)
+      placeObject(groupRef.current, pose)
     },
     [layer],
   )
   usePlacement(place)
-  return <axesHelper ref={axesRef} args={[POSE_AXIS_LENGTH_METERS]} matrixAutoUpdate={false} />
+  return (
+    <group ref={groupRef} matrixAutoUpdate={false}>
+      <PoseAxes />
+    </group>
+  )
 }
 
 // 点云与3D关键点: 该时刻的一帧点, 换帧时换几何的数据 (直接用换算好的Float32Array, 不复制)
