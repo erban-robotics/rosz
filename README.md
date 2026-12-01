@@ -53,8 +53,9 @@ rosz send-goal /manip/action/exec_preset '{"preset_name": "home"}' --timeout 30 
 
 | | 子命令 |
 |---|---|
-| 只读 | `topics`, `echo`, `snapshot`, `stats`, [`collect`](#采集-mcap), [`view`](#查看器) |
+| 只读 | `topics`, `echo`, `snapshot`, `stats`, [`collect`](#采集-mcap) |
 | 会写 | `call`, `send-goal`: 机器人可能因此动起来. 没有确认步骤, 也没有写开关, 能不能执行由 server 把关 |
+| 能看也能写 | [`view`](#查看器): 页面上的[操作](#在页面上操作)每次都要确认 |
 
 `snapshot` 落文件: 彩色为 JPEG (压缩图原样, 原始图编码), 深度为 16 位 PNG (毫米) 加伪彩色预览 PNG, 其他消息为 JSON; 清单 (`manifest.json`, 同时打印) 含每个文件路径, 接收时间, 采样时间及二者相对快照时刻的偏差 (毫秒).
 
@@ -94,6 +95,20 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
   - `Path`, `PolygonStamped` (折线), `PoseStamped` (箭头), `PoseWithCovarianceStamped` (箭头加 xy 平面的 95% 置信椭圆, xy 协方差全 0 不画椭圆). 话题行尾的 "数值" 另把它加进消息树与曲线
   - `MarkerArray` 的 SPHERE, LINE_STRIP, ARROW: 按 ns 与 id 累积, 支持 DELETE, DELETEALL 与 lifetime (按接收时刻算, 有新消息到才会走到期); 其余类型不画并标出个数
 - transient_local 话题 (如 `/tf_static`) 订阅时先取各发布端缓存的历史 (rmw_zenoh 的 AdvancedPublisher 缓存, 深度为发布端 QoS 的 history depth), 所以晚于发布打开查看器也看得到; 同一话题的发布端 durability 不一时, 有一个 transient_local 即按 transient_local 订阅. 从未发布过的 transient_local 话题 (如没有过目标的 action `_action/status`) 自然取不到
+
+### 在页面上操作
+
+顶上一行是工具, 默认都不选, 此时在地图上点拖只是平移. 发布, 调服务与发 goal 都先显示要发的完整内容 (名字, 类型, 缺的字段已补零值), 再点一次确认才发. 换工具, 改内容或断线时, 没确认的作废; 一次确认只发一次, 失败不重试. 发出后的结果在右侧的记录里. 刷新页面后工具, 改过的话题名与记录都复位.
+
+- 点选 (目标, 初始位姿): 在看得见的地图视图上按下定位置, 往要朝的方向拖动, 松开后确认. 工具选中时地图只留地图相关的图层 (栅格, 路径, 多边形与位姿), 左键不平移, 可用中键或右键平移, 滚轮缩放. Esc, 再点一次工具或发完即退出, 图层恢复原样
+  - 默认发到 `/goal_pose` (`PoseStamped`) 与 `/initialpose` (`PoseWithCovarianceStamped`, 协方差同 RViz 默认: x, y 为 0.25, yaw 为 0.0685), 话题名可改
+  - `frame_id` 为地图的坐标系 (同右上角的光标坐标), 确认时显示. 有几张不同坐标系的地图时取第一张画出的. 没有地图, 或它换算不到基座标系时不能发, 并说明原因. `header.stamp` 为后端发布时的时间
+  - 发布前先查订阅者, 最多等 2 s. 只认类型与定义都一致的, 不算本查看器自己的订阅, 没有就不发
+- 服务与动作: 列出在线的 (可搜索, 可刷新, 不含 action 的内部服务), 选中后给出各字段都是零值的 JSON 来改
+  - 服务显示应答或错误. 超时默认 60 s, 最长 600 s. 超时或 server 中途下线时结果未知, 请求可能已执行
+  - 动作显示接受与否, 最新的反馈 (最多每秒约 10 次, 中间的不显示), 终态与结果. 没停下的 goal 常驻在顶上一行, 随时可以取消, 不必确认. server 接受取消不等于 goal 已停下, 没有到终态就仍可能在执行
+- 页面断开 (关掉, 刷新) 时, 后端取消这个页面发的, 还没停下的 goal, 别的页面发的不受影响. 已发出的服务请求照常执行. 点选发的目标只是一条消息, 断开后不会取消, Nav2 照常走. 网络直接断开或电脑休眠时没有关闭帧, 最长要过 30 到 40 s 才发现断开, 期间 goal 照常执行
+- `rosz view` 退出 (关窗, Ctrl+C, SIGTERM 或 SIGHUP) 时也先取消, 最多等 5 s, 确认不了就在 stderr 写明 "取消没有确认, goal 可能仍在执行". 被 SIGKILL 杀死, 崩溃, 或后端与 router 断开时不会取消
 
 ### 常驻与局域网访问
 
@@ -537,7 +552,7 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 228 个消息, 71 个服务 (各含请求/应答/事件) 与 22 个 action (各含全部派生类型) RIHS01 对照 rosidl
 bindings/wasm/build.sh && node --test bindings/wasm/test/decode.test.mjs
 npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + eslint + vitest
-node --test apps/view/web/test/layout.test.ts              # 查看器: 旧存储的迁移, 专注模式 (Node 24+, 直接跑 TypeScript)
+node --test apps/view/web/test/*.test.ts                   # 查看器: 旧存储的迁移, 专注模式, 操作的确认与点选的消息 (Node 24+, 直接跑 TypeScript)
 ```
 
 前端 (WASM 包, rosz-ui, 查看器前端) 为仓库根的一个 npm workspace, 依赖装在根 `node_modules`, 锁文件为根 `package-lock.json`. WASM 包的 workspace 成员是 `bindings/wasm/pkg` (由 `build.sh` 生成), 所以 `npm install` 前须先 `bindings/wasm/build.sh`. rosz-ui 依赖本地 WASM 包, 查看器前端经 vite alias 与 tsconfig `paths` 直接用 rosz-ui 源码, 改解码或 UI 不用先发版.
@@ -560,14 +575,14 @@ docker rm -f rosz-jazzy
 
 换内置 `.msg` 后用 `scripts/jazzy/golden.sh` 重新生成金样本. 采集测试的额外发布端 (晚上线, transient_local, 发布进程重启) 为 `scripts/jazzy/publish_collect.py`, 由测试经 `docker exec` 拉起; SHM 告警测试用 `scripts/jazzy/shm_router.sh` 另起断网的容器 `<容器名>-shm` (docker 须允许 `--ulimit memlock=-1`), 测完即删; 服务测试的 rclpy 对端为 `scripts/jazzy/service.py`, 带 Receipt 回执的 erban 服务 (`messages/test/erban_interfaces`, 取自 erban-caring IDL 草案, 作为项目约定经 `on_failure` 填写的例子) 由测试调 `scripts/jazzy/erban_interfaces.sh` 在容器里现编 (几秒, 不进 setup.sh); schema 对照 `tests/e2e/message_schema.json` 用 `tests/e2e/gen_message_schema.py` 从 erban-caring 录制器重新生成 (用法见其开头).
 
-查看器前端须先构建, 产物 (`apps/view/web/dist`) 在编译 `rosz` 时编进二进制; 未构建时页面只提示先构建. 查看器的协议与界面不写自动化测试, 靠手动验收 (可用上面的 jazzy 容器发布):
+查看器前端须先构建, 产物 (`apps/view/web/dist`) 在编译 `rosz` 时编进二进制; 未构建时页面只提示先构建. 查看器的协议与界面 (纯函数与状态逻辑除外) 不写自动化测试, 靠手动验收 (可用上面的 jazzy 容器发布):
 
 ```bash
 bindings/wasm/build.sh && npm install && npm run build -w rosz-view-web && cargo build --release -p rosz-cli
 target/release/rosz view --router tcp/127.0.0.1:7447
 # 3D 面板: 容器里另起 scripts/jazzy/publish_3d.py (static_transform_publisher, 动态 /tf, 两路点云; 用法见其开头), 过一会儿再开查看器
 # 导航图层: 容器里另起 scripts/jazzy/publish_nav.py (地图, 只发增量的代价地图, 路径, 足迹, 位姿, 点云, 各种 Marker, 同一位置不同高度的球, 数千个 Marker 的轨迹; 用法见其开头)
-# 专注模式的接口见 apps/view/web/src/focus.ts (还没有界面入口)
+# 操作: 容器里起订阅 /goal_pose 与 /initialpose 的节点, 以及服务与动作的 server. 不要连机器人试
 # 量帧率要用真实显卡: 无头浏览器默认用 CPU 软渲染 (SwiftShader), 数字不能当真
 # 改前端时: 一边 rosz view --no-open 起后端, 一边在 apps/view/web 里 npm run dev (WebSocket 经代理转到 7450)
 # 查看器前端直接用 packages/rosz-ui 的源码, 改 rosz-ui 即时生效
