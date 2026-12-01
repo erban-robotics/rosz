@@ -27,7 +27,7 @@ use zenoh::query::{ConsolidationMode, QueryTarget, Reply, ReplyKeyExpr};
 use zenoh::sample::{Sample, SourceInfo};
 use zenoh::session::EntityGlobalId;
 
-use crate::{Error, Registry, now_ns, shm};
+use crate::{Error, Registry, now_ns, peer, shm};
 
 /// keep_last 默认深度 (同 rclpy 默认), 订阅与发布共用
 pub(crate) const DEFAULT_DEPTH: usize = 10;
@@ -242,17 +242,42 @@ impl Transport {
         WeakTransport { inner: Arc::downgrade(&self.inner) }
     }
 
-    /// 以 client 模式连 router (`tcp/host:port`), 声明节点 token, 并完成首轮图发现. `node_name` 由调用方校验过.
+    /// 连 router (`tcp/host:port`), 声明节点 token, 并完成首轮图发现. `node_name` 由调用方校验过.
+    /// 给了 `peer_interface` 为只接受连入的 peer 模式 (见 [`peer`]), 否则为 client.
     /// hiroz 的建立是同步阻塞的, 放到阻塞线程池里做.
-    pub async fn open(endpoint: String, domain: u32, node_name: String) -> Result<Transport, zenoh::Error> {
-        blocking(move || Self::open_blocking(&endpoint, domain, &node_name)).await
+    pub async fn open(
+        endpoint: String,
+        domain: u32,
+        node_name: String,
+        peer_interface: Option<String>,
+    ) -> Result<Transport, zenoh::Error> {
+        let Some(interface) = peer_interface else {
+            return blocking(move || Self::open_blocking(Self::client_config(&endpoint)?, domain, &node_name)).await;
+        };
+        blocking(move || {
+            let uses_shm = peer::can_use_shared_memory();
+            let config = peer::config(&endpoint, &interface, uses_shm)?;
+            let transport = Self::open_blocking(config, domain, &node_name)?;
+            let session = transport.node().session();
+            peer::check_opened(session, &interface)?;
+            std::thread::sleep(peer::DISCOVERY_WAIT);
+            if uses_shm {
+                peer::warn_without_shared_memory(session, transport.downgrade())?;
+            }
+            Ok(transport)
+        })
+        .await
     }
 
-    fn open_blocking(endpoint: &str, domain: u32, node_name: &str) -> Result<Transport, zenoh::Error> {
+    fn client_config(endpoint: &str) -> Result<zenoh::Config, zenoh::Error> {
         let mut config = zenoh::Config::default();
         config.insert_json5("mode", "\"client\"")?;
         config.insert_json5("connect/endpoints", &format!("[\"{endpoint}\"]"))?;
         config.insert_json5("scouting/multicast/enabled", "false")?;
+        Ok(config)
+    }
+
+    fn open_blocking(config: zenoh::Config, domain: u32, node_name: &str) -> Result<Transport, zenoh::Error> {
         let context = ZContextBuilder::default().with_domain_id(domain as usize).with_zenoh_config(config).build()?;
         let node = context.create_node(node_name).without_parameters().build()?;
         shm::check_router(node.session());

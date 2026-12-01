@@ -8,7 +8,7 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, mpsc};
 use crate::cache::Caches;
 use crate::tf::TfBuffer;
 use crate::transport::{self, Endpoint, Qos, RawSample, RawSubscriber, Transport};
-use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates};
+use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates, peer};
 
 /// 未指定时会话在 ROS 图里的节点名
 pub const DEFAULT_NODE_NAME: &str = "rosz";
@@ -46,7 +46,7 @@ fn check_node_name(name: &str) -> Result<(), Error> {
     )))
 }
 
-/// 以 client 连 router 并完成首轮话题发现. 用内置 `.msg`, ROS domain 取 `ROS_DOMAIN_ID` (默认 0),
+/// 连 router (默认 client, 见 [`Session::open_with`]) 并完成首轮话题发现. 用内置 `.msg`, ROS domain 取 `ROS_DOMAIN_ID` (默认 0),
 /// 节点名为 [`DEFAULT_NODE_NAME`].
 pub async fn connect(router: Option<&str>) -> Result<Session, Error> {
     Session::open(router, None, Registry::builtin()).await
@@ -94,10 +94,25 @@ impl Session {
         domain: Option<u32>,
         registry: Registry,
     ) -> Result<Session, Error> {
+        Session::open_with(node_name, router, domain, registry, None).await
+    }
+
+    /// 同 [`Session::open_as`], 另指定只接受连入的 peer 模式所用的网卡: 监听与连 router 都只经它, 同机的 peer 直连进来,
+    /// 大消息走共享内存, 而本会话不主动连别的地址. 未给时取环境变量 `ROSZ_PEER_INTERFACE`, 没有或为空为 client.
+    ///
+    /// 网卡用不了或限时内连不上 router 为 [`Error::Connect`], 不退回 client. memlock 不是 unlimited 时告警并改走 TCP.
+    pub async fn open_with(
+        node_name: &str,
+        router: Option<&str>,
+        domain: Option<u32>,
+        registry: Registry,
+        peer_interface: Option<&str>,
+    ) -> Result<Session, Error> {
         check_node_name(node_name)?;
+        let peer_interface = peer::resolve_interface(peer_interface);
         let endpoint = resolve_router(router)?;
         let domain = domain.or_else(|| env::var("ROS_DOMAIN_ID").ok()?.parse().ok()).unwrap_or(0);
-        let transport = Transport::open(endpoint.clone(), domain, node_name.into())
+        let transport = Transport::open(endpoint.clone(), domain, node_name.into(), peer_interface)
             .await
             .map_err(|source| Error::Connect { router: endpoint, source })?;
         let registry = RwLock::new(Arc::new(registry));
