@@ -11,6 +11,7 @@ use pyo3::types::PyTuple;
 use rosz_access::{ActionServerOptions, BoxError, CancelHook, Outcome, Value};
 
 use crate::callback::{self, CallbackThreads};
+use crate::caller::{self, Caller};
 use crate::exit::detach;
 use crate::message::MessageType;
 use crate::service::{DESTROY_TIMEOUT_SEC, duration, failure_options};
@@ -223,6 +224,12 @@ impl ServerGoalHandle {
     fn goal_id<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let uuid = Value::Bytes(self.inner.goal_id().to_vec().into());
         self.server.uuid_type.to_object(py, Value::Message(vec![("uuid".into(), uuid)]))
+    }
+
+    /// 发来 goal 的一方 (`rosz.Caller`), 认不出为 None, 见 README "发起方". 它的 token 还没到时最多等 1 s.
+    /// 要在 handler 一开始就取: 对方撤销 client 之后就认不出了.
+    fn caller(&self, py: Python<'_>) -> PyResult<Option<Caller>> {
+        caller::of_goal(py, &self.inner)
     }
 
     /// 已请求取消 (对端取消, 或 `destroy` 正在等). 要不要停由 handler 决定.

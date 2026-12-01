@@ -19,6 +19,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
+use hiroz::attachment::GidArray;
 use rosz_decode::EncodeError;
 use tokio::runtime::Handle as Runtime;
 
@@ -27,10 +28,12 @@ use super::{
     ActionType, CancelCode, GoalId, GoalInfo, GoalStatus, STATUS_QOS, STATUS_TYPE, endpoint_name, goal_id, inner_error,
     message, time_value, uuid_value,
 };
+use crate::caller::Caller;
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::publish::{Publisher, QosProfile};
 use crate::service::{Request, Responder, ServerEndpoint, encode_response, qualify};
 use crate::session::Session;
+use crate::transport::WeakTransport;
 use crate::{Error, Registry, Value, now_ns, shm};
 
 /// 同 rclpy `ActionServer` 的默认
@@ -119,6 +122,7 @@ impl Session {
             action,
             registry,
             failure: options.failure,
+            transport: transport.downgrade(),
             runtime: Runtime::current(),
             hook_thread: OnceLock::new(),
         });
@@ -213,6 +217,14 @@ impl ServerGoalHandle {
         self.run.id
     }
 
+    /// 发来 goal 的一方, 认不出为 None (见 [`Caller`] 所在模块的说明). 它的 token 还没到时最多等 1 s.
+    /// 按它的 client 还在不在来认, 所以要在 handler 一开始就取.
+    pub async fn caller(&self) -> Option<Caller> {
+        let service = endpoint_name(&self.run.shared.name, "send_goal");
+        let transport = self.run.shared.transport.upgrade()?;
+        Caller::resolve(&transport, &service, self.run.client).await
+    }
+
     /// 已请求取消 (对端取消, 或 server 正在撤销). 要不要停由 handler 决定.
     pub fn cancel_requested(&self) -> bool {
         self.run.cancel_state().requested
@@ -254,6 +266,8 @@ impl ServerGoalHandle {
 /// 一个在执行的 goal.
 struct Run {
     id: GoalId,
+    /// 发来 goal 的 client 的 gid
+    client: GidArray,
     cancel: Mutex<CancelState>,
     /// `cancel` 变了
     changed: Condvar,
@@ -361,6 +375,8 @@ struct Shared {
     action: ActionType,
     registry: Arc<Registry>,
     failure: FailureOptions,
+    /// 认发起方用
+    transport: WeakTransport,
     /// 替控制线程上报失败
     runtime: Runtime,
     hook_thread: OnceLock<ThreadId>,
@@ -581,6 +597,7 @@ impl Control {
     fn start(&mut self, id: GoalId, goal: Value<'static>, responder: Responder) {
         // 应答, status 与按时刻取消都用这一个时刻 (rclpy 的应答里是另一个稍早的, 拿它取消会漏掉这个 goal)
         let info = GoalInfo { id, stamp_ns: now_ns() };
+        let client = responder.gid();
         if !self.reply_send_goal(responder, Some(info.stamp_ns)) {
             return;
         }
@@ -590,6 +607,7 @@ impl Control {
         self.publish_status();
         let run = Arc::new(Run {
             id,
+            client,
             cancel: Mutex::default(),
             changed: Condvar::new(),
             hooks: self.hooks.clone(),

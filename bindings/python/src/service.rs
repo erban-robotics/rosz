@@ -17,6 +17,7 @@ use rosz_access::{
 };
 
 use crate::callback::{self, CallbackThreads};
+use crate::caller::Caller;
 use crate::exit::{block_on_interruptible, detach};
 use crate::message::MessageType;
 use crate::value::{self, to_value};
@@ -118,6 +119,7 @@ fn call_python(
     Ok(outcome.ok_or("进程正在退出")??)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_service(
     py: Python<'_>,
     session: &Session,
@@ -126,6 +128,7 @@ pub(crate) fn create_service(
     callback: Py<PyAny>,
     workers: usize,
     on_failure: Option<Py<PyAny>>,
+    with_caller: bool,
 ) -> PyResult<Service> {
     if !callback.bind(py).is_callable() {
         return Err(PyTypeError::new_err("callback 应可调用: callback(request, response) -> response"));
@@ -138,14 +141,31 @@ pub(crate) fn create_service(
     let threads = CallbackThreads::start(py, &format!("rosz {srv_name}"), workers)?;
     let options = ServiceOptions { workers, failure: failure_options("服务", &threads, on_failure, &response_type) };
     let (handler_threads, callback) = (threads.clone(), Arc::new(callback));
-    let handler = move |request: Value<'static>, response: Value<'static>| {
+    // caller: 外层 None 为不给这个参数, 内层 None 为认不出
+    let handler = move |request: Value<'static>, response: Value<'static>, caller: Option<Option<Caller>>| {
         let (request_type, ty) = (request_type.clone(), response_type.clone());
         call_python(&handler_threads, callback.clone(), response_type.clone(), move |py| {
-            Ok((request_type.to_object(py, request)?, ty.to_object(py, response)?).into_pyobject(py)?.unbind())
+            let (request, response) = (request_type.to_object(py, request)?, ty.to_object(py, response)?);
+            Ok(match caller {
+                Some(caller) => (request, response, caller).into_pyobject(py)?.unbind(),
+                None => (request, response).into_pyobject(py)?.unbind(),
+            })
         })
     };
-    let service = detach(py, || RUNTIME.block_on(session.create_service(srv_type, srv_name, options, handler)))?
-        .map_err(|e| to_py_err(py, e))?;
+    let create = || {
+        RUNTIME.block_on(async {
+            if with_caller {
+                let handler = move |request, response, caller: Option<rosz_access::Caller>| {
+                    handler(request, response, Some(caller.map(Caller::from)))
+                };
+                session.create_service_with_caller(srv_type, srv_name, options, handler).await
+            } else {
+                let handler = move |request, response| handler(request, response, None);
+                session.create_service(srv_type, srv_name, options, handler).await
+            }
+        })
+    };
+    let service = detach(py, create)?.map_err(|e| to_py_err(py, e))?;
     Ok(Service {
         name: service.name().to_owned(),
         srv_type: service.srv_type().to_owned(),

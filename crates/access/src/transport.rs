@@ -224,7 +224,24 @@ struct Inner {
     _context: ZContext,
 }
 
+/// 不让会话保持打开的引用.
+#[derive(Clone)]
+pub(crate) struct WeakTransport {
+    inner: Weak<Inner>,
+}
+
+impl WeakTransport {
+    /// 会话已关为 None.
+    pub fn upgrade(&self) -> Option<Transport> {
+        Some(Transport { inner: self.inner.upgrade()? })
+    }
+}
+
 impl Transport {
+    pub fn downgrade(&self) -> WeakTransport {
+        WeakTransport { inner: Arc::downgrade(&self.inner) }
+    }
+
     /// 以 client 模式连 router (`tcp/host:port`), 声明节点 token, 并完成首轮图发现. `node_name` 由调用方校验过.
     /// hiroz 的建立是同步阻塞的, 放到阻塞线程池里做.
     pub async fn open(endpoint: String, domain: u32, node_name: String) -> Result<Transport, zenoh::Error> {

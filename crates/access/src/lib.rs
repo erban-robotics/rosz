@@ -9,6 +9,7 @@
 mod action;
 mod cache;
 mod call;
+mod caller;
 mod collect;
 mod failure;
 mod graph;
@@ -30,6 +31,7 @@ pub use action::{
 };
 pub use cache::Cache;
 pub use call::CallError;
+pub use caller::{Caller, SessionWatch};
 pub use collect::{
     CollectError, CollectOptions, CollectStats, Collector, Compression, DEFAULT_CHUNK_SIZE, LatencyStats, TopicStats,
 };

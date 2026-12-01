@@ -339,6 +339,31 @@ handler (与 `on_failure`) 在一个线程里跑, `accept` 与 `on_cancel` 登�
 
 `destroy(timeout_sec=5.0)` (出 `with` 时同此) 先拒绝新 goal, 置在途 goal 的 `cancel_requested` 并调 `on_cancel` 登记的函数 (状态转 CANCELING), 在时限内等它结束并把结果发给已在等的各方, 再撤销. goal 结束后不再等还没到的取结果请求: goal 刚被接受就销毁时, client 的这个请求可能还在路上, 这样 client 就得不到结果, rosz 的会得到 `ServerLost` (结果未知). 到时限就撤销返回: 不打断 handler, 其结果丢弃 (记日志), rosz 的调用方据 token 消失得知 server 下线, rclpy 的会一直等. 在自己的 handler, `accept`, `on_failure` 或 `on_cancel` 登记的函数里调时不等, 撤销在后台照样进行.
 
+### 发起方
+
+服务端可以知道请求来自哪个会话, 以及这个会话何时下线, 例如独占资源的一方没了就停下:
+
+```python
+def acquire(request, response, caller):      # with_caller=True 时多一个参数, 认不出为 None
+    if caller is not None:
+        watch = caller.watch()               # 从现在起监视; 已经下线的, is_gone 马上为 True
+        threading.Thread(target=lambda: watch.wait() and release(caller.session_id), daemon=True).start()
+    return response
+
+srv = rz.create_service("std_srvs/srv/Trigger", "/acquire", acquire, with_caller=True)
+
+def execute(goal, handle):
+    caller = handle.caller()                 # action 在 handler 一开始就取, 对方撤销 client 后就认不出了
+    ...
+```
+
+- `session_id`: 同一会话上的 client (服务与 action) 都相同, 各会话不同, 进程重启后也不同.
+- 只认得 rosz 的 client. rclpy, rclcpp 与 `ros2` 命令行的请求一律为 None: 认的方法是由请求里的 gid 查 client 的 token, 而 rmw_zenoh 算 gid 的方法不同.
+- gid 由对端自己填, 可以冒充, 不能用来做鉴权.
+- 请求可能先于 client 的 token 到, 所以最多等 1 s, 认不出的要等满. 只在服务的 callback 线程里或调 `handle.caller()` 的线程里等, 不影响别的端点与 action 的应答; 没用 `with_caller` 的服务不等.
+- 只撤销 client 不算下线, 会话关闭或进程退出才算. 进程被杀时马上就知道; 断网要等 zenoh 的租约到期 (默认 10 s, 没有实测).
+- `watch` 判为下线后不再变回, 断开又重连的会话也算下线过. 本端与 router 断开时, 看到的其他会话都算下线. `watch` 没人引用即停止, `wait(timeout_sec=None)` 超时为 False.
+
 ### action client
 
 对端可以是 rclpy 的 `ActionServer` 或 rosz 的 server. 类型, goal 的给法同上.

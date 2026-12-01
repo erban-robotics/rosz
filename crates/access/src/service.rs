@@ -21,6 +21,7 @@ use hiroz::attachment::{Attachment, GidArray};
 use hiroz::entity::{EndpointEntity, EndpointKind, TypeInfo};
 use hiroz::msg::ZService;
 use hiroz::service::ZServer;
+use tokio::runtime::Handle as Runtime;
 use zenoh::Wait as _;
 use zenoh::bytes::ZBytes;
 use zenoh::key_expr::KeyExpr;
@@ -29,9 +30,10 @@ use zenoh::query::{ConsolidationMode, Querier, Query, QueryTarget};
 use zenoh::session::ZenohId;
 
 use crate::call::{CallError, Servers};
+use crate::caller::Caller;
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::session::Session;
-use crate::transport::{self, Transport};
+use crate::transport::{self, Transport, WeakTransport};
 use crate::{Error, Registry, Value, shm};
 
 /// `call` 最多等这么久, 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s).
@@ -62,6 +64,16 @@ impl ZService for RawSrv {
 
 /// 服务端处理函数: `(请求, 零值应答) -> 应答`. 零值应答同 rclpy 回调拿到的空 response, 可改后返回, 也可返回别的值.
 pub type Handler = dyn Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, BoxError> + Send + Sync;
+
+/// 同 [`Handler`], 另给发起方, 认不出为 None.
+type CallerHandler =
+    dyn Fn(Value<'static>, Value<'static>, Option<Caller>) -> Result<Value<'static>, BoxError> + Send + Sync;
+
+/// 要不要认发起方.
+enum ServeHandler {
+    Plain(Box<Handler>),
+    WithCaller(Box<CallerHandler>),
+}
 
 /// 服务端选项.
 #[derive(Clone)]
@@ -133,6 +145,11 @@ pub(crate) struct Responder {
 }
 
 impl Responder {
+    /// 发起请求的 client 的 gid, 见 [`Caller::resolve`].
+    pub fn gid(&self) -> GidArray {
+        self.attachment.source_gid
+    }
+
     /// 回应答, 带回请求的序号与 gid.
     pub fn reply(self, response: Vec<u8>) -> Result<(), zenoh::Error> {
         let Request { query, key_expr } = self.request;
@@ -190,6 +207,34 @@ impl Session {
     where
         H: Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, BoxError> + Send + Sync + 'static,
     {
+        self.serve(srv_type, name, options, ServeHandler::Plain(Box::new(handler))).await
+    }
+
+    /// 同 [`Session::create_service`], handler 另收到发起方. 认不出为 None (见 [`Caller`] 所在模块的说明),
+    /// 这样的请求要先在工作线程里多等最多 1 s.
+    pub async fn create_service_with_caller<H>(
+        &self,
+        srv_type: &str,
+        name: &str,
+        options: ServiceOptions,
+        handler: H,
+    ) -> Result<Service, Error>
+    where
+        H: Fn(Value<'static>, Value<'static>, Option<Caller>) -> Result<Value<'static>, BoxError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.serve(srv_type, name, options, ServeHandler::WithCaller(Box::new(handler))).await
+    }
+
+    async fn serve(
+        &self,
+        srv_type: &str,
+        name: &str,
+        options: ServiceOptions,
+        handler: ServeHandler,
+    ) -> Result<Service, Error> {
         let registry = self.registry();
         let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
@@ -209,7 +254,9 @@ impl Session {
             service: service.clone(),
             srv: srv.clone(),
             registry,
-            handler: Box::new(handler),
+            handler,
+            transport: transport.downgrade(),
+            runtime: Runtime::current(),
             failure: options.failure,
             queue: Mutex::new(rx),
             abandoned: AtomicBool::new(false),
@@ -298,7 +345,10 @@ struct Worker {
     service: String,
     srv: SrvType,
     registry: Arc<Registry>,
-    handler: Box<Handler>,
+    handler: ServeHandler,
+    /// 认发起方用. 弱引用: 卡住的 handler 不拖着会话不关
+    transport: WeakTransport,
+    runtime: Runtime,
     failure: FailureOptions,
     queue: Mutex<Receiver<Request>>,
     /// 已限时撤销而没处理完: 不再处理与应答
@@ -345,7 +395,7 @@ impl Worker {
             let failure = self.failed(FailureKind::BadRequest, "请求缺 rmw_zenoh attachment, 不应答");
             return self.failure.report(&failure);
         };
-        let response = self.respond(&payload).unwrap_or_else(|failure| {
+        let response = self.respond(&payload, responder.gid()).unwrap_or_else(|failure| {
             let response = self.failure.response(&failure, &self.registry, &self.srv.response);
             encode_response(&self.registry, &self.srv.response, &response)
         });
@@ -358,16 +408,25 @@ impl Worker {
     }
 
     /// 请求 payload -> 应答 CDR.
-    fn respond(&self, payload: &[u8]) -> Result<Vec<u8>, Failure> {
+    fn respond(&self, payload: &[u8], gid: GidArray) -> Result<Vec<u8>, Failure> {
         let request = self.registry.decode(&self.srv.request, payload).map(Value::into_owned);
         let request = request.map_err(|e| {
             let e = shm::explain(e, payload, &self.service);
             self.failed(FailureKind::BadRequest, e)
         })?;
         let zero = self.registry.zero_value(&self.srv.response).unwrap_or(Value::Message(Vec::new()));
-        let response = catch_unwind(AssertUnwindSafe(|| (self.handler)(request, zero)))
-            .unwrap_or_else(|panic| Err(panic_error(panic.as_ref())))
-            .map_err(|e| self.failed(FailureKind::Handler, e))?;
+        let response = catch_unwind(AssertUnwindSafe(|| match &self.handler {
+            ServeHandler::Plain(handler) => handler(request, zero),
+            ServeHandler::WithCaller(handler) => {
+                let caller = self
+                    .transport
+                    .upgrade()
+                    .and_then(|transport| self.runtime.block_on(Caller::resolve(&transport, &self.service, gid)));
+                handler(request, zero, caller)
+            }
+        }))
+        .unwrap_or_else(|panic| Err(panic_error(panic.as_ref())))
+        .map_err(|e| self.failed(FailureKind::Handler, e))?;
         self.registry.encode(&self.srv.response, &response).map_err(|e| self.failed(FailureKind::BadResponse, e))
     }
 }

@@ -7,6 +7,7 @@ mod action;
 mod action_client;
 mod cache;
 mod callback;
+mod caller;
 mod collect;
 mod exit;
 mod message;
@@ -189,7 +190,9 @@ impl Session {
     /// 建服务端 (仿 rclpy, 无 spin): `callback(request, response) -> response`, 两个参数是类型对象, response 为零值应答;
     /// 返回类型对象或 dict. callback 只在本服务自有的线程里跑 (`workers` 个, 默认 1). 失败时回 `on_failure(error, response)`
     /// 的返回值 (response 为零值应答), 没给时回零值应答; 失败都记日志, 见 README "服务".
-    #[pyo3(signature = (srv_type, srv_name, callback, workers=1, on_failure=None))]
+    /// `with_caller=True` 时为 `callback(request, response, caller)`, 见 README "发起方".
+    #[pyo3(signature = (srv_type, srv_name, callback, workers=1, on_failure=None, with_caller=false))]
+    #[allow(clippy::too_many_arguments)]
     fn create_service(
         &self,
         py: Python<'_>,
@@ -198,8 +201,9 @@ impl Session {
         callback: Py<PyAny>,
         workers: usize,
         on_failure: Option<Py<PyAny>>,
+        with_caller: bool,
     ) -> PyResult<service::Service> {
-        service::create_service(py, self, srv_type, srv_name, callback, workers, on_failure)
+        service::create_service(py, self, srv_type, srv_name, callback, workers, on_failure, with_caller)
     }
 
     /// 建通用服务客户端 (仿 rclpy): `client.wait_for_service(timeout_sec)`, `client.call(request, timeout_sec)`.
@@ -524,6 +528,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     service::register(m)?;
     action::register(m)?;
     action_client::register(m)?;
+    caller::register(m)?;
     tf::register(m)?;
     cache::register(m)?;
     exit::register(m)?;
