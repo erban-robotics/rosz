@@ -26,6 +26,41 @@ import { frameGraph, transformIndex } from './tf-graph'
 // three.js与r3f体积大, 3D场景单独分块按需加载
 const Scene3d = lazy(() => import('./Scene3d').then((module) => ({ default: module.Scene3d })))
 
+// 转正角度的范围与步长 (度)
+const MAXIMUM_ROTATION = 180
+const ROTATION_STEP = 0.5
+
+/** 俯视地图的转正: 滑块粗调, 数字框细调. 只转显示 */
+function RotationInput({ rotation, onChange }: { rotation: number; onChange: (rotation: number) => void }) {
+  const common = { min: -MAXIMUM_ROTATION, max: MAXIMUM_ROTATION, step: ROTATION_STEP }
+  const change = (value: number) => {
+    if (Number.isFinite(value)) onChange(Math.min(Math.max(value, -MAXIMUM_ROTATION), MAXIMUM_ROTATION))
+  }
+  return (
+    <div className="flex items-center gap-1 text-foreground-secondary">
+      转正
+      <input
+        {...common}
+        type="range"
+        aria-label="转正角度 (滑块)"
+        className="w-28 accent-primary"
+        value={rotation}
+        onChange={(event) => change(event.target.valueAsNumber)}
+        onDoubleClick={() => onChange(0)}
+      />
+      <input
+        {...common}
+        type="number"
+        aria-label="转正角度"
+        className="h-6 w-16 rounded-sm border bg-transparent px-1 font-mono text-foreground"
+        value={rotation}
+        onChange={(event) => change(event.target.valueAsNumber)}
+      />
+      °
+    </div>
+  )
+}
+
 type Build = ReturnType<typeof buildSceneLayer>
 // 按数据源, 通道缓存换算结果
 const buildCache = new WeakMap<DataSourceState, Map<string, { stamp: string; info: ChannelInfo; build: Build }>>()
@@ -67,6 +102,9 @@ function useRoszWhen(isNeeded: boolean): Rosz | null {
  * - 基座标系: 给了`frame`即用它, 否则为人在下拉里选的 (仍在树里时), 再否则为`defaultFrame` (已出现时), 最后取坐标系最多的那棵树的根
  * - 实时数据源下为这些通道 (含全部坐标变换通道) 设需求窗口, 适配器据此订阅; 面板藏起时清掉. 离线由适配器照常写入
  * - 数据更新只重算变了的通道, 视角不复位; 换了图层或基座标系才重新取景
+ * - `projection`为`top`时是俯视地图 (见`Scene3d`): 顶上换成转正角度, 没有同步视角; 角度给了`onRotationChange`由外面存, 否则自己记.
+ *   光标坐标取首个地图配色的栅格的坐标系, 没有则为基座标系
+ * - `isFocused`为true (专注模式, 临时换了图层) 时俯视地图不因图层变了重新取景
  * - 实时数据源下一帧至多重算一次 (TF可达几百Hz), 坐标变换只留各子坐标系最新的一条 (播放头总在最新处, 旧的画不到)
  */
 export function Scene3dView({
@@ -78,6 +116,10 @@ export function Scene3dView({
   onFrameChange,
   syncCamera = false,
   onSyncCameraChange,
+  projection = 'perspective',
+  rotation,
+  onRotationChange,
+  isFocused = false,
 }: {
   // 要画的通道: 末端位置序列, 空间通道与能画的结构化消息 (路径, 多边形, 位姿), 其余忽略
   channels: ChannelInfo[]
@@ -89,7 +131,15 @@ export function Scene3dView({
   onFrameChange?: (frame: string) => void
   syncCamera?: boolean
   onSyncCameraChange?: (syncCamera: boolean) => void
+  projection?: 'perspective' | 'top'
+  // 俯视地图的画面逆时针转过的角度 (度)
+  rotation?: number
+  onRotationChange?: (rotation: number) => void
+  isFocused?: boolean
 }) {
+  const isTopView = projection === 'top'
+  const [ownRotation, setOwnRotation] = useState(0)
+  const shownRotation = rotation ?? ownRotation
   const { state, zero } = useDataSource()
   const axis = useAxis(state)
   const discontinuity = useDiscontinuity(state)
@@ -220,6 +270,8 @@ export function Scene3dView({
         notes.push(`${layer.name}中${unsupported.map(([type, count]) => `${count}个${type}`).join(', ')}不支持, 未画`)
     }
 
+  const mapLayer = drawnLayers.find((layer) => layer.kind === 'grid' && layer.palette === 'map')
+  const cursorFrame = mapLayer ? layerFrames(mapLayer)[0] : null
   const options = [...new Set([...(frame ? [frame] : []), ...graph.frames])].sort()
   const chooseFrame = (next: string) => (onFrameChange ? onFrameChange(next) : setChosenFrame(next))
   return (
@@ -239,7 +291,8 @@ export function Scene3dView({
               />
             </div>
           )}
-          {onSyncCameraChange && (
+          {isTopView && <RotationInput rotation={shownRotation} onChange={onRotationChange ?? setOwnRotation} />}
+          {onSyncCameraChange && !isTopView && (
             <Hint text="与其他开了同步的3D场景共用视角">
               <button
                 type="button"
@@ -267,7 +320,11 @@ export function Scene3dView({
               clock={clock}
               discontinuity={discontinuity}
               isActive={isActive}
-              syncCamera={syncCamera}
+              syncCamera={syncCamera && !isTopView}
+              isTopView={isTopView}
+              rotation={shownRotation}
+              isFocused={isFocused}
+              cursorFrame={cursorFrame}
             />
           </Suspense>
         </div>

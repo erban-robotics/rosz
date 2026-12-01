@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useFrame } from '@react-three/fiber'
+import { useCallback, useContext, useEffect, useMemo, useRef } from 'react'
 import * as THREE from 'three'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
-import { placeObject, type Placer, poseMatrix, usePlacement } from './placement'
+import { placeObject, type Placer, poseMatrix, TopViewContext, usePlacement } from './placement'
 import { indexAtOrBefore, type SceneShapesLayer } from './scene-layers'
 import type { Rgb, Shape, ShapesSample } from './shapes'
 
 // 没给线宽 (米) 的线的屏幕宽度 (像素)
 const LINE_WIDTH_PIXELS = 2.5
+// 俯视地图里按米定宽的线至少这么宽 (像素), 缩小时不会闪没
+const MINIMUM_LINE_WIDTH_PIXELS = 1
 // 不透明度取到这一档: 同一档的合成一批画
 const OPACITY_STEP = 0.05
 // 基本几何都为单位尺寸, 各实例按矩阵缩放. 球的面数从简: 数千个Marker时一个球80个三角形
@@ -82,8 +85,12 @@ function batchShapes(shapes: Shape[], fallback: THREE.Color) {
   return byFrame
 }
 
-// 材质按样式留着复用: 每帧换图形时若跟着换材质, 着色器会反复重编
-function createMaterials() {
+/**
+ * 材质按样式留着复用: 每帧换图形时若跟着换材质, 着色器会反复重编.
+ * LineMaterial按米定宽 (`worldUnits`) 的算法假定是透视相机 (视线都从相机出发), 正交视角下宽度不对; 俯视地图 (`isTopView`)
+ * 里改按像素画, 由`scaleLines`随缩放换算宽度
+ */
+function createMaterials(isTopView: boolean) {
   const meshes = new Map<string, THREE.MeshBasicMaterial>()
   const lines = new Map<string, LineMaterial>()
   return {
@@ -96,7 +103,7 @@ function createMaterials() {
         () =>
           new LineMaterial({
             linewidth: width ?? LINE_WIDTH_PIXELS,
-            worldUnits: width !== null,
+            worldUnits: width !== null && !isTopView,
             vertexColors: true,
             opacity,
             // 不透明的也放进透明一批, 在栅格之后画: 按米定宽的线有一部分面片低于地面, 先画会被栅格盖掉一截
@@ -104,6 +111,13 @@ function createMaterials() {
             depthWrite: opacity === 1,
           }),
       ),
+    // `zoom`为每米多少像素
+    scaleLines(zoom: number) {
+      for (const [key, material] of lines) {
+        const width = Number.parseFloat(key)
+        if (!Number.isNaN(width)) material.linewidth = Math.max(width * zoom, MINIMUM_LINE_WIDTH_PIXELS)
+      }
+    },
     dispose() {
       for (const material of [...meshes.values(), ...lines.values()]) material.dispose()
     },
@@ -127,7 +141,11 @@ function clear(root: THREE.Group) {
 export function ShapesLayer3d({ layer, color }: { layer: SceneShapesLayer; color: string }) {
   const rootRef = useRef<THREE.Group>(null)
   const shownRef = useRef<{ shapes: ShapesSample; color: string; nextExpiry: number } | null>(null)
-  const materials = useMemo(() => createMaterials(), [])
+  const isTopView = useContext(TopViewContext)
+  const materials = useMemo(() => createMaterials(isTopView), [isTopView])
+  useFrame(({ camera }) => {
+    if (isTopView) materials.scaleLines(camera.zoom)
+  })
   useEffect(() => {
     const root = rootRef.current
     return () => {

@@ -9,6 +9,9 @@ export type Placer = (time: number, frames: FrameResolver) => void
 
 export const PlacementContext = createContext<{ register: (placer: Placer) => () => void } | null>(null)
 
+/** 场景是否为俯视地图 (正交相机) */
+export const TopViewContext = createContext(false)
+
 /** 登记图层的摆放; 登记时若场景已摆过一次, 随即按上次的时刻与TF树摆一次 */
 export function usePlacement(placer: Placer) {
   const context = useContext(PlacementContext)

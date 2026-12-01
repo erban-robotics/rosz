@@ -5,7 +5,7 @@
 import type { HiddenTabBehavior, WorkspaceModelInput, WorkspaceNodeInput } from 'react-resizable-panels'
 import type { ChannelInfo } from '../data-source/types'
 import { isOverlayKind } from '../image/image-overlay'
-import { spatialKindOf } from '../scene3d/scene-layers'
+import { isMapChannel, sceneKindOf, spatialKindOf } from '../scene3d/scene-layers'
 import {
   LAYOUT_DESCRIPTION_VERSION,
   type LayerBinding,
@@ -53,6 +53,8 @@ const LAYER_KIND_LABELS: Record<LayerBinding['kind'], string> = {
   pose: '位姿',
   point_cloud: '点云',
   keypoints_3d: '3D关键点',
+  drawable: '3D可画图层',
+  map: '地图图层',
   message: '消息',
   other: '其他',
 }
@@ -63,9 +65,14 @@ function wildcardMatches(pattern: string, value: string | null | undefined) {
   return new RegExp(`^${escaped.join('.*')}$`).test(value)
 }
 
+function matchesKind(kind: LayerBinding['kind'], channel: ChannelInfo) {
+  if (kind === 'drawable') return sceneKindOf(channel) !== null
+  return kind === 'map' ? isMapChannel(channel) : bindingKindOf(channel) === kind
+}
+
 export function matchesBinding(binding: LayerBinding, channel: ChannelInfo) {
   return (
-    bindingKindOf(channel) === binding.kind &&
+    matchesKind(binding.kind, channel) &&
     (binding.role === undefined || wildcardMatches(binding.role, channel.role)) &&
     (binding.derivative === undefined || channel.source === binding.derivative) &&
     (binding.name === undefined || channel.name === binding.name)
@@ -74,6 +81,7 @@ export function matchesBinding(binding: LayerBinding, channel: ChannelInfo) {
 
 // 给人看的绑定说明, 如"序列 · 角色end_effector_position"; 缺层空状态与图层开关用
 export function describeBinding(binding: LayerBinding) {
+  if (binding.kind === 'drawable' && binding.name) return binding.name
   return [
     LAYER_KIND_LABELS[binding.kind],
     binding.role && `角色${binding.role}`,
@@ -93,8 +101,28 @@ export function resolveBindings(view: ViewSpec, channels: ChannelInfo[]) {
   }))
 }
 
+// 视图显示的通道, 按绑定的顺序; 几条绑定都选中的只算一次
 export function visibleChannels(view: ViewSpec, channels: ChannelInfo[]) {
-  return resolveBindings(view, channels).flatMap((resolved) => (resolved.isVisible ? resolved.channels : []))
+  return [...new Set(resolveBindings(view, channels).flatMap((resolved) => (resolved.isVisible ? resolved.channels : [])))]
+}
+
+/**
+ * 3D场景视图里没显示这一通道就按名加上, 显示着就去掉. 去掉的若是不限名字的绑定 (如全部坐标变换) 选中的, 关掉那条绑定,
+ * 把它此刻选中的其余通道换成按名的. 至少留一条绑定 (视图没有绑定不合schema)
+ */
+export function toggleChannel(view: ViewSpec, channel: ChannelInfo, channels: ChannelInfo[]): ViewSpec {
+  const named = ({ name }: ChannelInfo): LayerBinding => ({ kind: 'drawable', name })
+  // 按名选这一通道的绑定 (含被关掉的) 一律先去掉
+  const others: LayerBinding[] = view.layers.filter((binding) => binding.name === undefined || !matchesBinding(binding, channel))
+  let layers: LayerBinding[]
+  if (visibleChannels(view, [channel]).length === 0) layers = [...others, named(channel)]
+  else {
+    layers = others.map((binding) => (matchesBinding(binding, channel) ? { ...binding, visible: false } : binding))
+    const kept = visibleChannels({ ...view, layers } as ViewSpec, channels)
+    const lost = visibleChannels({ ...view, layers: others } as ViewSpec, channels)
+    layers.push(...lost.filter((other) => other.id !== channel.id && !kept.includes(other)).map(named))
+  }
+  return { ...view, layers: layers.length > 0 ? layers : [{ kind: 'drawable', visible: false }] } as ViewSpec
 }
 
 // 按目录已有的通道给某类视图配绑定: 可叠种类的每个角色一条; 没有可叠通道时给只限种类的一条 (面板显示缺层)

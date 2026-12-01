@@ -16,7 +16,15 @@ import type { ChannelInfo, MessagePayload, Sample, TimeAxis } from '../data-sour
 import type { Rosz } from '../message/rosz'
 import { fromOccupancyGrid, type GridSample } from './grid-merge'
 import { MARKER_OMITTED_FIELDS } from './markers'
-import { drawingKindOf, fromRosShapes, MARKER_ARRAY } from './ros-shapes'
+import {
+  drawingKindOf,
+  fromRosShapes,
+  MARKER_ARRAY,
+  PATH,
+  POLYGON_STAMPED,
+  POSE_STAMPED,
+  POSE_WITH_COVARIANCE_STAMPED,
+} from './ros-shapes'
 import { frameName, fromPointCloud2, fromTfMessage, rosSpatialKind } from './ros-spatial'
 import type { ShapesSample } from './shapes'
 import {
@@ -58,6 +66,15 @@ export function spatialKindOf(channel: ChannelInfo): SpatialKind | null {
 /** 3D场景能画的通道画成哪种图层 (`SpatialKind`之外另有栅格与图形); 画不了为null */
 export function sceneKindOf(channel: ChannelInfo): SceneLayer['kind'] | null {
   return spatialKindOf(channel) ?? drawingKindOf(channel)
+}
+
+// 画成图形的ROS类型里属于地图相关的 (Marker什么都可能是, 且可达数千个, 不算)
+const MAP_SHAPE_TYPES = [PATH, POLYGON_STAMPED, POSE_STAMPED, POSE_WITH_COVARIANCE_STAMPED]
+
+/** 地图相关的通道 (俯视地图默认画的): 栅格, 路径, 多边形, 位姿. 按数据类型定, 不看名字 */
+export function isMapChannel(channel: ChannelInfo) {
+  const kind = sceneKindOf(channel)
+  return kind === 'grid' || kind === 'pose' || (kind === 'shapes' && MAP_SHAPE_TYPES.includes(channel.type ?? ''))
 }
 
 type Content =

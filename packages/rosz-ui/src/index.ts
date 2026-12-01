@@ -45,7 +45,7 @@ export {
 // 视图组装与布局描述
 export { ViewComposition } from './views/ViewComposition'
 export { ViewPanel } from './views/ViewPanel'
-export { ViewCompositionContext, type ViewCompositionContextValue, useViewComposition } from './views/view-context'
+export { ViewCompositionContext, type ViewCompositionContextValue, type ViewFocus, useViewComposition } from './views/view-context'
 export {
   type LayerBinding,
   type LayoutDescription,
@@ -59,7 +59,16 @@ export {
   VIEW_LAYER_KINDS,
   VIEW_TYPE_LABELS,
 } from './views/catalog'
-export { autoLayout, bindingKindOf, describeBinding, matchesBinding, resolveBindings, visibleChannels } from './views/layout-model'
+export {
+  autoLayout,
+  bindingKindOf,
+  describeBinding,
+  matchesBinding,
+  resolveBindings,
+  toggleChannel,
+  viewTitle,
+  visibleChannels,
+} from './views/layout-model'
 export { axisTimeline } from './views/axis-timeline'
 
 // 面板与其数据形状
@@ -102,7 +111,7 @@ export {
 export { createGridMerger, GRID_UPDATES_SUFFIX, type GridMerger, type GridSample } from './scene3d/grid-merge'
 export { createMarkerStore, MARKER_OMITTED_FIELDS, type MarkerStore } from './scene3d/markers'
 export type { Rgb, Shape, ShapesSample } from './scene3d/shapes'
-export { sceneKindOf, spatialKindOf } from './scene3d/scene-layers'
+export { isMapChannel, sceneKindOf, spatialKindOf } from './scene3d/scene-layers'
 export { Scene3dView } from './scene3d/Scene3dView'
 export { TimelinePanel } from './timeline/TimelinePanel'
 export {
