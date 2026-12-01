@@ -174,6 +174,7 @@ impl ActionServer {
 
     /// 拒绝新 goal, 取消在途的, 最多等 `timeout` 让它结束 (期间照常应答取消与取结果), 再撤销端点. 超时后不打断 handler,
     /// 但其结果丢弃 (上报), feedback 不再发. 在本 server 的 handler, accept 或 on_cancel 里调时不等, 撤销照样进行.
+    /// 在途的都结束后不再等还没到的取结果请求: goal 刚被接受就撤销时, client 可能得不到结果 (rosz 的为 ServerLost).
     pub fn close(self, timeout: Duration) {
         let in_user_thread = self.user_threads.contains(&thread::current().id());
         let control = self.start_close(timeout);

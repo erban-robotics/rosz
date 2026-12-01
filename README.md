@@ -337,7 +337,7 @@ handler (与 `on_failure`) 在一个线程里跑, `accept` 与 `on_cancel` 登�
 | `accept` | 按拒绝应答, 记日志 | 5 s 后按拒绝应答并记日志, 之后返回什么都不算. 返回之前新 goal 一律立即拒绝, 取消与取结果照常 |
 | `on_cancel` 登记的 `fn` | 记日志, 取消照常 (`cancel_requested` 已为 True) | handler 返回了 goal 也停在 CANCELING, 等结果的一直等, 新 goal 一律拒绝, 取消照常应答. handler 再调 `on_cancel` 也会等 |
 
-`destroy(timeout_sec=5.0)` (出 `with` 时同此) 先拒绝新 goal, 置在途 goal 的 `cancel_requested` 并调 `on_cancel` 登记的函数 (状态转 CANCELING), 在时限内等它结束并把结果发给已在等的各方, 再撤销. 到时限就撤销返回: 不打断 handler, 其结果丢弃 (记日志), rosz 的调用方据 token 消失得知 server 下线, rclpy 的会一直等. 在自己的 handler, `accept`, `on_failure` 或 `on_cancel` 登记的函数里调时不等, 撤销在后台照样进行.
+`destroy(timeout_sec=5.0)` (出 `with` 时同此) 先拒绝新 goal, 置在途 goal 的 `cancel_requested` 并调 `on_cancel` 登记的函数 (状态转 CANCELING), 在时限内等它结束并把结果发给已在等的各方, 再撤销. goal 结束后不再等还没到的取结果请求: goal 刚被接受就销毁时, client 的这个请求可能还在路上, 这样 client 就得不到结果, rosz 的会得到 `ServerLost` (结果未知). 到时限就撤销返回: 不打断 handler, 其结果丢弃 (记日志), rosz 的调用方据 token 消失得知 server 下线, rclpy 的会一直等. 在自己的 handler, `accept`, `on_failure` 或 `on_cancel` 登记的函数里调时不等, 撤销在后台照样进行.
 
 ### action client
 

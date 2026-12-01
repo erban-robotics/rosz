@@ -227,6 +227,8 @@ def test_destroyed_server_answers_before_it_is_lost(rz):
         server = rz.create_action_server(FIBONACCI, "/rosz/destroyed", until_canceled)
         assert client.wait_for_server(timeout_sec=10)
         handle = client.send_goal({"order": order})
+        # 取结果的请求在后台发, 这里看不到它到没到 server. 等它先到: 销毁时只应答已到的 (见 README)
+        time.sleep(0.5)
         server.destroy()
         outcomes.append(plain(handle.result(timeout_sec=10)))
         while client.server_is_ready():
