@@ -240,6 +240,7 @@ except rosz.CallError:                       # CallTimeout 或 ServerLost: 已�
 
   连接建立时已取得当时的全部服务端, 所以刚 `connect()` 就调不会误报 `ServiceUnavailable`. 没有 "没有服务端就等一会儿" 的参数: 依赖启动顺序的程序在初始化时调一次 `wait_for_service`. rosz 不重试.
 - `call` 的请求不合定义抛 `rosz.EncodeError`, 什么也不发; 应答解不了抛 `rosz.DecodeError` (都是 ValueError 子类). `timeout_sec` 最长 600 s, 为 `None` 时取此值 (同 rmw_zenoh 自带默认配置的 `queries_default_timeout`). 等待中释放 GIL, 可 Ctrl-C. `service_is_ready()` 即时查.
+- 连续调用时内存会先涨, 到一定程度后停住: zenoh 1.9 的每次查询都留一个任务, 应答后也不回收, 约 605 s 后才结束. x86_64 上用小请求 (`SetBool`) 每秒调用 100 次, 共 25 分钟, client 进程的 RSS 前 600 s 从约 31 MiB 涨到约 69 MiB, 每次调用约 0.64 KiB, 之后停在 69 到 70 MiB. 停涨的时刻与这个任务的时限一致, 没有逐个数过任务. action client 取结果的查询没有时限, 从源码看, 每个 goal 都留一个这样的任务, 到会话关闭才回收 (没有实测).
 - 服务名为相对名时补成 `/名` (根命名空间). 服务端与客户端的 token 都挂在会话的节点下.
 
 ### action server
