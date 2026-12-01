@@ -1,7 +1,7 @@
 /**
  * rosz 查看器: 左侧常驻话题树 (按命名空间折叠), 右侧面板区 (rosz-ui 视图组装, 实时模式) 与其下的曲线区.
- * 点话题树里的图像话题即加进 (再点即移出) 图像面板, 多路并排; 3D 能画的话题 (TF, 点云, 栅格, 路径, 位姿等) 加进
- * 3D 面板 (rosz-ui 的 3D 场景视图, 面板区右侧, 有选中的才显示), 其中路径, 多边形与位姿可再点行尾的 "数值" 加进消息树面板;
+ * 点话题树里的图像话题即加进 (再点即移出) 图像面板, 多路并排; 3D 能画的话题 (TF, 点云, 栅格, 路径, 位姿等) 行尾有各 3D 与地图
+ * 视图的按钮, 点行等于点其中亮边的 (见 targets.tsx), 其中路径, 多边形与位姿可再点 "数值" 加进消息树面板;
  * 点其余话题加进消息树面板. 消息树面板里能解的话题另在曲线区列出数值字段.
  * 面板要看哪些话题, 适配器就订阅哪些 (见 layout.ts, adapter.ts). Ctrl+K 按名或类型搜话题 (见 search.tsx).
  * 面板排布与曲线所选字段本机记住. 处理不过来丢了小消息或 MarkerArray 时顶上提示累计条数 (见 drops.ts).
@@ -11,10 +11,8 @@ import { createRoot } from 'react-dom/client'
 import {
   type ChannelInfo,
   ChannelList,
-  DataSourceContext,
   HintProvider,
   type Playback,
-  Scene3dView,
   sceneKindOf,
   useCatalog,
   useLivePlayback,
@@ -23,10 +21,21 @@ import {
 import { connect, type ConnectionStatus, type Viewer } from './adapter'
 import { Curves } from './curves'
 import { useDrops } from './drops'
-import { DEFAULT_LAYOUT, LAYOUT_SCOPE, pickDefaultImages, toggleTopic, useBoundTopics, useLayoutEpoch } from './layout'
-import { loadScenePanel, toggleSceneTopic, useSceneTopics } from './scene'
+import { useFocus } from './focus'
+import {
+  DEFAULT_LAYOUT,
+  LAYOUT_SCOPE,
+  pickDefaultImages,
+  toggleSceneTopic,
+  toggleTopic,
+  useBoundTopics,
+  useLayoutEpoch,
+  useSceneTargets,
+} from './layout'
+import { defaultTarget } from './scene'
 import { TopicSearch } from './search'
 import { applyStartupLayout } from './startup'
+import { TargetButtons } from './targets'
 import './style.css'
 
 const STATUS_TEXT: Record<ConnectionStatus, string> = {
@@ -53,7 +62,7 @@ function DropNotice({ viewer }: { viewer: Viewer }) {
   )
 }
 
-/** 3D 面板出错只在面板内提示, 不让整页白屏 (拿不到 WebGL 由 rosz-ui 的 3D 场景自己在面板内提示, 这里兜住其余渲染错误); 改选话题后重试 */
+/** 面板出错只在面板区提示, 不让整页白屏 (拿不到 WebGL 由 rosz-ui 的 3D 场景自己在面板内提示, 这里兜住其余渲染错误); 改选话题后重试 */
 class PanelBoundary extends Component<{ resetKey: string; children: ReactNode }, { error?: Error; resetKey: string }> {
   state: { error?: Error; resetKey: string } = { resetKey: this.props.resetKey }
   static getDerivedStateFromError(error: Error) {
@@ -64,7 +73,7 @@ class PanelBoundary extends Component<{ resetKey: string; children: ReactNode },
   }
   render() {
     if (!this.state.error) return this.props.children
-    return <p className="p-2 text-xs text-status-warning">3D 面板无法显示: {this.state.error.message}</p>
+    return <p className="p-2 text-xs text-status-warning">面板无法显示: {this.state.error.message}</p>
   }
 }
 
@@ -81,72 +90,71 @@ function Workspace({ viewer }: { viewer: Viewer }) {
     const timer = setTimeout(() => pickDefaultImages(dataSource.state.catalog()), PICK_DELAY_MS)
     return () => clearTimeout(timer)
   }, [canPickImages, dataSource])
-  const [scenePanel] = useState(loadScenePanel)
-  const sceneTopics = useSceneTopics(catalog)
-  const sceneChannels = useMemo(
-    () => catalog.filter((channel) => sceneKindOf(channel) !== null && sceneTopics.includes(channel.name)),
-    [catalog, sceneTopics],
+  const focus = useFocus()
+  const targets = useSceneTargets(catalog, focus)
+  const selected = useMemo(
+    () => [...bound.images, ...bound.messages, ...targets.flatMap((target) => target.topics)],
+    [bound.images, bound.messages, targets],
   )
-  const selected = useMemo(() => [...bound.images, ...bound.messages, ...sceneTopics], [bound.images, bound.messages, sceneTopics])
   const plotted = useMemo(
     () => catalog.filter((channel) => channel.kind === 'message' && !channel.undecodable && bound.messages.includes(channel.name)),
     [catalog, bound.messages],
   )
   // 点话题树与 Ctrl+K 选中同一处理
-  const pick = (channel: ChannelInfo) => (sceneKindOf(channel) !== null ? toggleSceneTopic(channel, sceneTopics) : toggleTopic(channel))
-  // 3D 能画而消息也小的 (路径, 多边形, 位姿): 点行加进 3D, 行尾按钮加进消息树与曲线看数值
-  const renderValueToggle = (channel: ChannelInfo) => {
-    if (channel.kind !== 'message' || sceneKindOf(channel) === null) return null
+  const pick = (channel: ChannelInfo) => {
+    if (sceneKindOf(channel) === null) return toggleTopic(channel)
+    const target = defaultTarget(channel, targets)
+    if (target) toggleSceneTopic(target.id, channel, catalog)
+  }
+  // 3D 能画的: 各视图一个按钮, 其中消息也小的 (路径, 多边形, 位姿) 另有 "数值" 加进消息树与曲线
+  const renderAction = (channel: ChannelInfo) => {
+    if (sceneKindOf(channel) === null || channel.undecodable) return null
     const isBound = bound.messages.includes(channel.name)
     return (
-      <button
-        type="button"
-        aria-pressed={isBound}
-        aria-label={`在消息树看${channel.name}`}
-        className={`rounded-sm border px-1 text-[11px] ${isBound ? 'border-line-strong text-foreground' : 'border-line'}`}
-        onClick={() => toggleTopic(channel)}
-      >
-        数值
-      </button>
+      <span className="flex gap-1">
+        {channel.kind === 'message' && (
+          <button
+            type="button"
+            aria-pressed={isBound}
+            aria-label={`在消息树看${channel.name}`}
+            className={`rounded-sm border px-1 text-[11px] ${isBound ? 'border-line-strong text-foreground' : 'border-line'}`}
+            onClick={() => toggleTopic(channel)}
+          >
+            数值
+          </button>
+        )}
+        <TargetButtons channel={channel} targets={targets} catalog={catalog} />
+      </span>
     )
   }
   return (
     <>
       <DropNotice viewer={viewer} />
-      <TopicSearch catalog={catalog} selected={selected} onPick={pick} />
+      <TopicSearch catalog={catalog} selected={selected} onPick={pick} renderAction={renderAction} />
       <div className="flex min-h-0 flex-1 gap-2 p-2">
         <div className="flex w-80 shrink-0 flex-col gap-1">
           <p className="text-xs text-muted-foreground">点话题加进面板, 再点移出 · Ctrl+K 搜索</p>
+          <p className="text-xs text-muted-foreground">行尾实心按钮为正在画它的视图, 点行等于点亮边的按钮</p>
           <ChannelList
             state={dataSource.state}
             selected={selected}
             onSelect={pick}
-            renderAction={renderValueToggle}
+            renderAction={renderAction}
             className="min-h-0 flex-1 overflow-auto"
           />
         </div>
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <div className="flex min-h-0 flex-[3] gap-2">
-            <div className="min-w-0" style={{ flex: 100 * (1 - scenePanel.share) }}>
+          <div className="min-h-0 flex-[3]">
+            <PanelBoundary resetKey={selected.join('\n')}>
               <ViewComposition
                 key={epoch}
                 dataSource={dataSource}
                 playback={playback}
                 scope={LAYOUT_SCOPE}
                 layout={DEFAULT_LAYOUT}
+                focus={focus}
               />
-            </div>
-            {sceneTopics.length > 0 && (
-              <div className="min-w-0" style={{ flex: 100 * scenePanel.share }}>
-                <PanelBoundary resetKey={sceneTopics.join('\n')}>
-                  <section aria-label="3D" className="h-full rounded-md border bg-surface-1 p-1">
-                    <DataSourceContext.Provider value={dataSource}>
-                      <Scene3dView channels={sceneChannels} clock={playback.clock} defaultFrame={scenePanel.frame} />
-                    </DataSourceContext.Provider>
-                  </section>
-                </PanelBoundary>
-              </div>
-            )}
+            </PanelBoundary>
           </div>
           {plotted.length > 0 && (
             <div className="min-h-0 flex-[2] overflow-auto">

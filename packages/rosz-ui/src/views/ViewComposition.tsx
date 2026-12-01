@@ -273,7 +273,12 @@ export function ViewComposition({
     if (!workspace) return
     const previous = currentViews()
     const id = uniqueViewId(type, previous)
-    const view = createView(type, catalog)
+    const created = createView(type, catalog)
+    // 已有同名的视图时标题带上序号, tab上分得清
+    const titles = Object.values(previous).map(viewTitle)
+    let index = 1
+    while (titles.includes(index === 1 ? viewTitle(created) : `${viewTitle(created)} ${index}`)) index += 1
+    const view = index === 1 ? created : { ...created, title: `${viewTitle(created)} ${index}` }
     // 先存视图表, tab挂上时即能取到; 布局变化随后由onModelChanged存下
     save({ ...previous, [id]: view }, currentLayout())
     workspace.addTab({ id, title: viewTitle(view), data: null })

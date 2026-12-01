@@ -1,71 +1,48 @@
 /**
- * 3D 面板里选了哪些话题 (TF, 点云, 栅格, 路径, 多边形, 位姿, MarkerArray). 面板本身是 rosz-ui 的 3D 场景视图 (`Scene3dView`): 画选中的话题, TF 树用目录里全部 TF 话题
- * 合成 (面板开着就都订阅), 其余按其 frame 经 TF 树放置.
- *
- * 选的话题存浏览器本地; 还没存过 (null) 时默认全部 TF 话题, 晚开查看器也直接看到静态变换. 首次打开时 `--layout` 可给话题,
- * 优先的基座标系与面板宽度 (见 startup.ts), 也存下, 以后打开照旧.
+ * 点话题树时把话题加到哪个 3D 或地图视图 (都是 rosz-ui 的 3D 场景视图, 地图为俯视投影), 以及旧版固定 3D 面板的存储.
  */
-import { useSyncExternalStore } from 'react'
-import { type ChannelInfo, spatialKindOf } from '@erban-robotics/rosz-ui'
+import { type ChannelInfo, isMapChannel } from '@erban-robotics/rosz-ui'
+import type { LegacyScene } from './migration'
 
-const STORAGE_KEY = 'rosz-view.scene3d.topics'
-const PANEL_STORAGE_KEY = 'rosz-view.scene3d.panel'
-// 3D 面板占右侧面板区的宽度比例
-const DEFAULT_SHARE = 0.4
-const selectionListeners = new Set<() => void>()
-let stored: string[] | null = load()
+// 旧版 3D 面板的两个键, 只在迁移时读 (见 migration.ts)
+const TOPICS_KEY = 'rosz-view.scene3d.topics'
+const PANEL_KEY = 'rosz-view.scene3d.panel'
 
-export type ScenePanel = { frame?: string; share: number }
-export type InitialScene = { topics: string[]; frame?: string; share?: number }
-
-function load(): string[] | null {
+function read(key: string): unknown {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null')
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : null
+    return JSON.parse(localStorage.getItem(key) ?? 'null')
   } catch {
     return null
   }
 }
 
-/** 优先的基座标系与面板宽度 */
-export function loadScenePanel(): ScenePanel {
-  try {
-    const { frame, share } = JSON.parse(localStorage.getItem(PANEL_STORAGE_KEY) ?? '{}') as Record<string, unknown>
-    return { frame: typeof frame === 'string' ? frame : undefined, share: typeof share === 'number' ? share : DEFAULT_SHARE }
-  } catch {
-    return { share: DEFAULT_SHARE }
+export function readLegacyScene(): LegacyScene {
+  const topics = read(TOPICS_KEY)
+  const { frame, share } = (read(PANEL_KEY) ?? {}) as Record<string, unknown>
+  return {
+    topics: Array.isArray(topics) ? topics.filter((item): item is string => typeof item === 'string') : null,
+    frame: typeof frame === 'string' ? frame : undefined,
+    share: typeof share === 'number' ? share : undefined,
   }
 }
 
-export function hasStoredScene() {
-  return stored !== null
+/** 一个 3D 或地图视图. `isOpen` 为在布局里, `isVisible` 为开着且没被同组别的标签页挡住; `topics` 为它正在画的话题 */
+export type SceneTarget = {
+  id: string
+  title: string
+  isTopView: boolean
+  isOpen: boolean
+  isVisible: boolean
+  isFocused: boolean
+  topics: string[]
 }
 
-/** 首次打开: 存下 `--layout` 给的 3D 面板设置 */
-export function storeInitialScene({ topics, frame, share }: InitialScene) {
-  localStorage.setItem(PANEL_STORAGE_KEY, JSON.stringify({ frame, share }))
-  saveTopics(topics)
-}
-
-function saveTopics(topics: string[]) {
-  stored = topics
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(topics))
-  for (const listener of selectionListeners) listener()
-}
-
-function subscribeSelection(listener: () => void) {
-  selectionListeners.add(listener)
-  return () => void selectionListeners.delete(listener)
-}
-
-/** 3D 面板里的话题名; 还没选过时为目录里全部 TF 话题 */
-export function useSceneTopics(catalog: ChannelInfo[]) {
-  const chosen = useSyncExternalStore(subscribeSelection, () => stored)
-  if (chosen) return chosen
-  return catalog.filter((channel) => spatialKindOf(channel) === 'transform').map((channel) => channel.name)
-}
-
-/** 点话题树里 3D 能画的话题: 在 3D 面板里有就去掉, 没有就加上 */
-export function toggleSceneTopic(channel: ChannelInfo, current: string[]) {
-  saveTopics(current.includes(channel.name) ? current.filter((name) => name !== channel.name) : [...current, channel.name])
+/**
+ * 点话题行加到哪个视图: 优先正看得见的, 免得加到看不见的地方; 都看得见 (或都看不见) 时按数据类型, 地图相关的进地图, 其余
+ * (TF, 点云, Marker) 进 3D; 都关着就重新打开合适的那个. 专注模式中的视图不改. 没有可加的为 undefined
+ */
+export function defaultTarget(channel: ChannelInfo, targets: SceneTarget[]): SceneTarget | undefined {
+  const rank = ({ isTopView, isOpen, isVisible }: SceneTarget) =>
+    (isVisible ? 4 : 0) + (isOpen ? 2 : 0) + (isTopView === isMapChannel(channel) ? 1 : 0)
+  return targets.filter((target) => !target.isFocused).sort((first, second) => rank(second) - rank(first))[0]
 }
