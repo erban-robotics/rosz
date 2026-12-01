@@ -489,7 +489,7 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 
 ## 浏览器 (WASM)
 
-见 [bindings/wasm/README.md](bindings/wasm/README.md). 解码, zstd, 16 位 PNG 同一个模块, 约 320 KB (gzip 130 KB; `bindings/wasm/build.sh` 未装 wasm-opt 时实测).
+见 [bindings/wasm/README.md](bindings/wasm/README.md). 解码, zstd, 16 位 PNG 同一个模块, 约 350 KB (gzip 142 KB; `bindings/wasm/build.sh` 未装 wasm-opt 时实测).
 
 ## 仓库布局
 
