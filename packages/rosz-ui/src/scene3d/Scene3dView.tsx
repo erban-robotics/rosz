@@ -11,6 +11,7 @@ import { Hint } from '../ui/Hint'
 import { OptionSelect } from '../ui/OptionSelect'
 import { OnAxisOrEmpty } from '../views/OnAxisOrEmpty'
 import { MAX_GRID_SIDE } from './grid-merge'
+import type { PosePicking } from './PosePicker'
 import { drawingKindOf } from './ros-shapes'
 import { rosSpatialKind } from './ros-spatial'
 import {
@@ -110,6 +111,8 @@ function useRoszWhen(isNeeded: boolean): Rosz | null {
  * - 数据更新只重算变了的通道, 视角不复位; 换了图层或基座标系才重新取景
  * - `projection`为`top`时是俯视地图 (见`Scene3d`): 顶上换成转正角度, 没有同步视角; 角度给了`onRotationChange`由外面存, 否则自己记.
  *   光标坐标取首个地图配色的栅格的坐标系, 没有则为基座标系
+ * - 给了`posePicking`即可在俯视地图上点选位姿 (透视视角不理会), 坐标系与光标坐标的相同. 没画出地图时用没画出的地图的,
+ *   以便说明换算不了
  * - `isFocused`为true (专注模式, 临时换了图层) 时俯视地图不因图层变了重新取景
  * - 实时数据源下一帧至多重算一次 (TF可达几百Hz), 坐标变换只留各子坐标系最新的一条 (播放头总在最新处, 旧的画不到)
  */
@@ -126,6 +129,7 @@ export function Scene3dView({
   rotation,
   onRotationChange,
   isFocused = false,
+  posePicking,
 }: {
   // 要画的通道: 末端位置序列, 空间通道与能画的结构化消息 (路径, 多边形, 位姿), 其余忽略
   channels: ChannelInfo[]
@@ -142,6 +146,7 @@ export function Scene3dView({
   rotation?: number
   onRotationChange?: (rotation: number) => void
   isFocused?: boolean
+  posePicking?: PosePicking
 }) {
   const isTopView = projection === 'top'
   const [ownRotation, setOwnRotation] = useState(0)
@@ -276,8 +281,11 @@ export function Scene3dView({
         notes.push(`${layer.name}中${unsupported.map(([type, count]) => `${count}个${type}`).join(', ')}不支持, 未画`)
     }
 
-  const mapLayer = drawnLayers.find((layer) => layer.kind === 'grid' && layer.palette === 'map')
-  const cursorFrame = mapLayer ? layerFrames(mapLayer)[0] : null
+  const mapFrame = (candidates: SceneLayer[]) => {
+    const mapLayer = candidates.find((layer) => layer.kind === 'grid' && layer.palette === 'map')
+    return mapLayer ? layerFrames(mapLayer)[0] : null
+  }
+  const cursorFrame = mapFrame(drawnLayers)
   const options = [...new Set([...(frame ? [frame] : []), ...graph.frames])].sort()
   const chooseFrame = (next: string) => (onFrameChange ? onFrameChange(next) : setChosenFrame(next))
   return (
@@ -331,6 +339,8 @@ export function Scene3dView({
               rotation={shownRotation}
               isFocused={isFocused}
               cursorFrame={cursorFrame}
+              pickFrame={cursorFrame ?? mapFrame(layers)}
+              posePicking={posePicking}
             />
           </Suspense>
         </div>

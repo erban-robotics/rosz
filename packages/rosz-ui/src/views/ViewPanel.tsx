@@ -38,7 +38,7 @@ function Scene3dContent({
   isActive: boolean
   isFocused: boolean
 }) {
-  const { playback, updateView } = useViewComposition()
+  const { playback, updateView, posePicking } = useViewComposition()
   return (
     <Scene3dPanel
       channels={channels}
@@ -53,6 +53,7 @@ function Scene3dContent({
       rotation={view.rotation ?? 0}
       onRotationChange={(rotation) => updateView(viewId, (current) => ({ ...current, rotation }) as ViewSpec)}
       isFocused={isFocused}
+      posePicking={posePicking?.viewId === viewId ? posePicking : undefined}
     />
   )
 }

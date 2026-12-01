@@ -45,7 +45,7 @@ export {
 // 视图组装与布局描述
 export { ViewComposition } from './views/ViewComposition'
 export { ViewPanel } from './views/ViewPanel'
-export { ViewCompositionContext, type ViewCompositionContextValue, type ViewFocus, useViewComposition } from './views/view-context'
+export { ViewCompositionContext, type ViewCompositionContextValue, type ViewFocus, type ViewPosePicking, useViewComposition } from './views/view-context'
 export {
   type LayerBinding,
   type LayoutDescription,
@@ -112,6 +112,8 @@ export { createGridMerger, GRID_UPDATES_SUFFIX, type GridMerger, type GridSample
 export { createMarkerStore, MARKER_OMITTED_FIELDS, type MarkerStore } from './scene3d/markers'
 export type { Rgb, Shape, ShapesSample } from './scene3d/shapes'
 export { isMapChannel, sceneKindOf, spatialKindOf } from './scene3d/scene-layers'
+export type { PlanarPose } from './scene3d/ground'
+export type { PosePicking } from './scene3d/PosePicker'
 export { Scene3dView } from './scene3d/Scene3dView'
 export { TimelinePanel } from './timeline/TimelinePanel'
 export {

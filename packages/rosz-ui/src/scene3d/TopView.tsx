@@ -8,6 +8,7 @@ import { OrbitControls } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { type ComponentRef, type ReactNode, type RefObject, useCallback, useEffect, useRef } from 'react'
 import * as THREE from 'three'
+import { groundPoint, pointerOnCanvas, topViewUp } from './ground'
 import type { SceneLayer } from './scene-layers'
 import type { FrameResolver } from './tf-tree'
 
@@ -34,6 +35,9 @@ const DEFAULT_ZOOM = 50
 
 const MOUSE_BUTTONS = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN }
 const TOUCHES = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN }
+// 点选时左键与单指留给点选
+const PICKING_MOUSE_BUTTONS = { MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN }
+const PICKING_TOUCHES = { TWO: THREE.TOUCH.DOLLY_PAN }
 
 export const TOP_CAMERA = {
   position: [0, 0, CAMERA_HEIGHT] as [number, number, number],
@@ -62,19 +66,21 @@ export function TopSlab({ slab, children }: { slab: number; children: ReactNode 
 /**
  * 俯视相机: 拖动平移, 滚轮以光标为中心缩放, 不能倾斜; `rotation`为画面逆时针转过的角度 (度), 绕画面中心转.
  * 取景在内容首次非空, 换了基座标系或点了重新取景 (`framing`变了) 时做. 内容换了 (`contentKey`) 也重新取景, 如地图比足迹晚到;
- * 但人动过画面或在专注模式 (`isFocused`) 时不取, 免得把正看的地方弄丢
+ * 但人动过画面或在专注模式 (`isFocused`) 时不取, 免得把正看的地方弄丢. 点选时 (`isPicking`) 左键与单指不平移, 中键, 右键与双指照旧
  */
 export function TopCameraRig({
   framing,
   contentKey,
   rotation,
   isFocused,
+  isPicking,
   computeBounds,
 }: {
   framing: string
   contentKey: string
   rotation: number
   isFocused: boolean
+  isPicking: boolean
   computeBounds: () => THREE.Box3
 }) {
   const getThree = useThree((state) => state.get)
@@ -85,9 +91,7 @@ export function TopCameraRig({
 
   useEffect(() => {
     const { camera } = getThree()
-    const angle = THREE.MathUtils.degToRad(rotation)
-    // 画面逆时针转, 即相机的上方顺时针转
-    camera.up.set(Math.sin(angle), Math.cos(angle), 0)
+    camera.up.copy(topViewUp(rotation))
     controlsRef.current?.update()
     invalidate()
   }, [getThree, rotation, invalidate])
@@ -126,8 +130,8 @@ export function TopCameraRig({
       zoomToCursor
       minZoom={MINIMUM_ZOOM}
       maxZoom={MAXIMUM_ZOOM}
-      mouseButtons={MOUSE_BUTTONS}
-      touches={TOUCHES}
+      mouseButtons={isPicking ? PICKING_MOUSE_BUTTONS : MOUSE_BUTTONS}
+      touches={isPicking ? PICKING_TOUCHES : TOUCHES}
       onStart={() => {
         isMovedRef.current = true
       }}
@@ -152,7 +156,7 @@ export function CursorCoordinates({
 }) {
   const camera = useThree((state) => state.camera)
   const canvas = useThree((state) => state.gl.domElement)
-  const pointerRef = useRef<{ x: number; y: number } | null>(null)
+  const pointerRef = useRef<{ clientX: number; clientY: number } | null>(null)
 
   const show = useCallback(() => {
     const output = outputRef.current
@@ -162,23 +166,14 @@ export function CursorCoordinates({
       output.textContent = ''
       return
     }
-    const rect = canvas.getBoundingClientRect()
-    const x = ((pointer.x - rect.left) / rect.width) * 2 - 1
-    const y = 1 - ((pointer.y - rect.top) / rect.height) * 2
-    const point = new THREE.Vector3(x, y, 0).unproject(camera).setZ(0)
     const matrix = frame === null ? null : (framesRef.current?.matrixOf(frame) ?? null)
-    if (matrix) {
-      const inverse = matrix.clone().invert()
-      point.applyMatrix4(inverse)
-      const down = new THREE.Vector3(0, 0, -1).transformDirection(inverse)
-      point.addScaledVector(down, -point.z / down.z)
-    }
-    output.textContent = `${(matrix ? frame : baseFrame) ?? ''} x ${point.x.toFixed(3)} y ${point.y.toFixed(3)}`
+    const point = groundPoint(camera, pointerOnCanvas(canvas, pointer), matrix ?? new THREE.Matrix4())
+    output.textContent = point ? `${(matrix ? frame : baseFrame) ?? ''} x ${point.x.toFixed(3)} y ${point.y.toFixed(3)}` : ''
   }, [camera, canvas, frame, baseFrame, framesRef, outputRef])
 
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
-      pointerRef.current = { x: event.clientX, y: event.clientY }
+      pointerRef.current = { clientX: event.clientX, clientY: event.clientY }
       show()
     }
     const onLeave = () => {

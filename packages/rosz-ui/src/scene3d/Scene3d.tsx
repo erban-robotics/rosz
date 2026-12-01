@@ -4,6 +4,7 @@ import { Component, type ComponentRef, type ReactNode, useCallback, useEffect, u
 import * as THREE from 'three'
 import { type TcpTrack, TARGET_OPACITY, trackColor } from './trajectory'
 import { sceneBounds } from './spatial-bounds'
+import { PosePicker, type PosePicking } from './PosePicker'
 import { type Placer, PlacementContext, placeObject, TopViewContext, usePlacement } from './placement'
 import type { SceneLayer, SceneTransformLayer } from './scene-layers'
 import { SpatialLayer3d } from './SpatialLayer3d'
@@ -228,7 +229,8 @@ class SceneBoundary extends Component<{ resetKey: string; children: ReactNode },
  * 按需渲染 (`frameloop="demand"`): 播放, 拖动, 视角同步, 数据更新时才画一帧; `isActive`为false (所在面板被藏起) 时不随播放重画.
  * `syncCamera`为true时与其他开了同步的3D场景共用视角.
  * `isTopView`为true时是俯视地图: 正交相机往下看, 只能平移, 缩放与转`rotation`度 (见`TopView.tsx`), 不参与同步视角, 不画地面网格与
- * 原点坐标轴, 没有图层时也留着画布 (专注模式换图层不丢视角), 右下角显示光标处在`cursorFrame`里的坐标.
+ * 原点坐标轴, 没有图层时也留着画布 (专注模式换图层不丢视角), 右上角显示光标处在`cursorFrame`里的坐标; 给了`posePicking`即可在
+ * `pickFrame`里点选位姿.
  */
 export function Scene3d({
   tracks,
@@ -243,6 +245,8 @@ export function Scene3d({
   rotation = 0,
   isFocused = false,
   cursorFrame = null,
+  pickFrame = null,
+  posePicking,
 }: {
   tracks: TcpTrack[]
   layers?: SceneLayer[]
@@ -257,6 +261,8 @@ export function Scene3d({
   rotation?: number
   isFocused?: boolean
   cursorFrame?: string | null
+  pickFrame?: string | null
+  posePicking?: PosePicking
 }) {
   const cursorRef = useRef<HTMLOutputElement>(null)
   const [isUnsupported] = useState(() => !isWebGLAvailable())
@@ -358,9 +364,13 @@ export function Scene3d({
                   contentKey={contentKey}
                   rotation={rotation}
                   isFocused={isFocused}
+                  isPicking={posePicking !== undefined}
                   computeBounds={computeBounds}
                 />
                 <CursorCoordinates frame={cursorFrame} baseFrame={baseFrame} framesRef={lastFramesRef} outputRef={cursorRef} />
+                {posePicking && (
+                  <PosePicker frame={pickFrame} baseFrame={baseFrame} framesRef={lastFramesRef} picking={posePicking} />
+                )}
               </>
             ) : (
               <CameraRig
