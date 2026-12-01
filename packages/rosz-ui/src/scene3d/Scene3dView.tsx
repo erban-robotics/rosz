@@ -33,6 +33,8 @@ const ROTATION_STEP = 0.5
 /** 俯视地图的转正: 滑块粗调, 数字框细调. 只转显示 */
 function RotationInput({ rotation, onChange }: { rotation: number; onChange: (rotation: number) => void }) {
   const common = { min: -MAXIMUM_ROTATION, max: MAXIMUM_ROTATION, step: ROTATION_STEP }
+  // 数字框里正在输入的内容, 失焦后为null. 没写完的 (如刚打了负号) 不能换回当前角度, 否则打不出负数也清不空
+  const [draft, setDraft] = useState<string | null>(null)
   const change = (value: number) => {
     if (Number.isFinite(value)) onChange(Math.min(Math.max(value, -MAXIMUM_ROTATION), MAXIMUM_ROTATION))
   }
@@ -53,8 +55,12 @@ function RotationInput({ rotation, onChange }: { rotation: number; onChange: (ro
         type="number"
         aria-label="转正角度"
         className="h-6 w-16 rounded-sm border bg-transparent px-1 font-mono text-foreground"
-        value={rotation}
-        onChange={(event) => change(event.target.valueAsNumber)}
+        value={draft ?? rotation}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          change(event.target.valueAsNumber)
+        }}
+        onBlur={() => setDraft(null)}
       />
       °
     </div>

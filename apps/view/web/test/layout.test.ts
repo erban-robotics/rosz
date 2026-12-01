@@ -68,13 +68,24 @@ test('只存过 3D 话题: 话题仍在; 全部移出过的不再开 3D', () => 
   assert.equal(layersOf(empty, 'scene3d')[0].visible, false)
 })
 
+test('旧布局里已有占用了 scene3d 与 map 这两个 id 的视图 (早期 --layout 给的): 照旧留着, 3D 话题放进另取 id 的视图', () => {
+  const own = { scene3d: { type: 'scene3d', layers: named('/points') }, map: { type: 'message', layers: [{ kind: 'message' }] } }
+  const layout = { type: 'tabs', views: ['scene3d', 'map'] }
+  const local = migrate({ base: OLD_BASE, views: own, layout }, ['/plan'])
+  assert.deepEqual([local!.views.scene3d, local!.views.map], [own.scene3d, own.map])
+  const [, column] = (local!.layout as { children: { views: string[] }[] }).children
+  assert.equal(column.views.length, 1)
+  assert.deepEqual(layersOf(local, column.views[0]).slice(1), named('/plan'))
+})
+
 test('已迁移过的布局不因旧的 3D 话题还在存储里而被盖掉', () => {
   const scene3d = { type: 'scene3d', layers: named('/plan') }
   const current = { base: JSON.stringify(BASE), views: { scene3d }, layout: null }
   assert.equal(migrate(current, ['/tf']), null)
   // 以后默认布局再变: 也保留人选过的
   const layout = { type: 'tabs', views: ['scene3d'] }
-  const local = migrate({ base: OLD_BASE, views: { scene3d }, layout }, ['/tf'])
+  const earlier = JSON.stringify({ ...(BASE as object), layout })
+  const local = migrate({ base: earlier, views: { scene3d }, layout }, ['/tf'])
   assert.deepEqual(layersOf(local, 'scene3d'), named('/plan'))
   assert.deepEqual(local!.layout, layout)
 })

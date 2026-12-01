@@ -33,7 +33,7 @@ import {
 } from '@erban-robotics/rosz-ui'
 import { useMemo, useSyncExternalStore } from 'react'
 import { forgetCurves } from './curves-store'
-import { DEFAULT_SHARE, type LegacyScene, legacySceneView, MAP_VIEW, migrateLayout, SCENE_VIEW, withColumn } from './migration'
+import { DEFAULT_SHARE, type LegacyScene, legacySceneView, MAP_VIEW, migrateLayout, SCENE_VIEW, withColumn, withLegacyScene } from './migration'
 import { readLegacyScene, type SceneTarget } from './scene'
 
 export const LAYOUT_SCOPE = 'rosz-view'
@@ -199,7 +199,9 @@ export function useSceneTargets(catalog: ChannelInfo[], focus: ViewFocus): Scene
       const view = views[id]
       return view.type === 'scene3d' && view.projection === 'top'
     }
-    const closed = [MAP_VIEW, SCENE_VIEW].filter((id) => !open.includes(id) && !open.some((other) => isTopView(other) === isTopView(id)))
+    const closed = [MAP_VIEW, SCENE_VIEW].filter(
+      (id) => views[id].type === 'scene3d' && !open.includes(id) && !open.some((other) => isTopView(other) === isTopView(id)),
+    )
     return [...open, ...closed]
       .sort((first, second) => Number(isTopView(second)) - Number(isTopView(first)))
       .map((id) => ({
@@ -224,17 +226,11 @@ export function useBoundTopics() {
   return { images: names(IMAGE_VIEW), messages: names(MESSAGE_VIEW) }
 }
 
-/** 旧格式 `--layout` 的 3D 面板换成布局右侧的一栏, 没占用 id 时地图叠在它后面; 没给 `panels` 即默认的图像与消息树 */
+/** 早期格式 `--layout` 的 3D 面板换成布局右侧的一栏; 没给 `panels` 即默认的图像与消息树 */
 export function withScene(panels: LayoutDescription | undefined, scene: LegacyScene): LayoutDescription {
-  const { [IMAGE_VIEW]: image, [MESSAGE_VIEW]: message, [MAP_VIEW]: map } = base.views
-  const { version, views, layout } = panels ?? { version: base.version, views: { [IMAGE_VIEW]: image, [MESSAGE_VIEW]: message }, layout: PANELS_LAYOUT }
-  const hasRoomForMap = !(MAP_VIEW in views)
-  return {
-    version,
-    views: { ...views, [SCENE_VIEW]: legacySceneView(scene), ...(hasRoomForMap && { [MAP_VIEW]: map }) },
-    layout:
-      scene.topics?.length === 0 ? layout : withColumn(layout, hasRoomForMap ? [SCENE_VIEW, MAP_VIEW] : [SCENE_VIEW], scene.share),
-  }
+  const { [SCENE_VIEW]: _, [MAP_VIEW]: map, ...defaults } = base.views
+  const { version, views, layout } = panels ?? { version: base.version, views: defaults, layout: PANELS_LAYOUT }
+  return { version, ...withLegacyScene(views, layout, scene, map) }
 }
 
 /** 设 `--layout` 给的布局; 首次打开即用它, 否则只作 "恢复默认布局" 的目标 */

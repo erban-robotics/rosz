@@ -1,5 +1,6 @@
 /**
- * 旧浏览器存储与旧 `--layout` 的换算. v0.5 及以前 3D 面板固定在面板区右侧, 不在布局里: 话题与宽度, 坐标系各存一个 localStorage 键.
+ * 旧浏览器存储与早期 `--layout` 的换算. 早先 (v0.5.0 及之后没发版的一段) 3D 面板固定在面板区右侧, 不在布局里: 话题存一个
+ * localStorage 键, 宽度与坐标系存另一个.
  * 现在 3D 与地图都是布局里的视图, 把旧的 3D 面板换成布局右侧的一栏, 选过的话题不丢. 纯函数, 读写存储在 scene.ts 与 layout.ts.
  */
 import type { LayerBinding, LayoutDescription, LayoutNode, LocalLayout, ViewSpec } from '@erban-robotics/rosz-ui'
@@ -37,8 +38,22 @@ export function withColumn(layout: LayoutNode, views: string[], share = DEFAULT_
 }
 
 /**
+ * 把旧的 3D 面板放进没有它的布局: 右侧加一栏, 后面的标签页叠默认的地图 `map` (画面不变). 话题全移出过的, 原来就不显示,
+ * 这一栏也不开. 两个 id 可能已被占用 (早期的 `--layout` 可随意取): 3D 另取一个, 地图就不加
+ */
+export function withLegacyScene(views: Views, layout: LayoutNode, scene: LegacyScene, map: ViewSpec) {
+  let id = SCENE_VIEW
+  while (id in views) id += '-old'
+  const hasRoomForMap = !(MAP_VIEW in views)
+  return {
+    views: { ...views, [id]: legacySceneView(scene), ...(hasRoomForMap && { [MAP_VIEW]: map }) },
+    layout: scene.topics?.length === 0 ? layout : withColumn(layout, hasRoomForMap ? [id, MAP_VIEW] : [id], scene.share),
+  }
+}
+
+/**
  * 存的布局叠在别的默认布局上 (或只存过 3D 话题) 时换成叠在现在的默认布局 `base` 上的; 不用换为 null.
- * `layoutBefore` 为当时没有存布局时的默认排布. 已经有 3D 视图的不再看旧的 3D 话题 (旧键不删, 换回旧版仍能用)
+ * `layoutBefore` 为当时没有存布局时的默认排布. 当时的默认布局里已有 3D 视图的, 不再看旧的 3D 话题 (旧键不删, 换回旧版仍能用)
  */
 export function migrateLayout(
   stored: LocalLayout | undefined,
@@ -48,11 +63,9 @@ export function migrateLayout(
 ): LocalLayout | null {
   const key = JSON.stringify(base)
   if (stored ? stored.base === key : legacy.topics === null) return null
-  const previous = stored && { views: stored.views, layout: stored.layout ?? (JSON.parse(stored.base) as LayoutDescription).layout }
-  const layout = previous?.layout ?? layoutBefore
-  if (previous && SCENE_VIEW in previous.views) return { base: key, views: { ...base.views, ...previous.views }, layout }
-  const views: Views = { ...base.views, ...previous?.views, [SCENE_VIEW]: legacySceneView(legacy) }
-  // 话题全移出过的, 原来就不显示 3D 面板. 地图放在 3D 后面的标签页, 画面不变
-  const isShown = legacy.topics === null || legacy.topics.length > 0
-  return { base: key, views, layout: isShown ? withColumn(layout, [SCENE_VIEW, MAP_VIEW], legacy.share) : layout }
+  const previous = stored && (JSON.parse(stored.base) as LayoutDescription)
+  const layout = stored?.layout ?? previous?.layout ?? layoutBefore
+  if (previous && SCENE_VIEW in previous.views) return { base: key, views: { ...base.views, ...stored?.views }, layout }
+  const { [SCENE_VIEW]: _, [MAP_VIEW]: map, ...panels } = base.views
+  return { base: key, ...withLegacyScene({ ...panels, ...stored?.views }, layout, legacy, map) }
 }
