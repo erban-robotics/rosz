@@ -50,6 +50,19 @@ impl GoalStatus {
         matches!(self, Self::Succeeded | Self::Canceled | Self::Aborted)
     }
 
+    /// 协议里的常量名, 如 `SUCCEEDED` (省去 `STATUS_`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "UNKNOWN",
+            Self::Accepted => "ACCEPTED",
+            Self::Executing => "EXECUTING",
+            Self::Canceling => "CANCELING",
+            Self::Succeeded => "SUCCEEDED",
+            Self::Canceled => "CANCELED",
+            Self::Aborted => "ABORTED",
+        }
+    }
+
     /// 协议值转状态, 不认识的为 None.
     fn from_value(value: &Value) -> Option<GoalStatus> {
         let value = value.as_i64()?;

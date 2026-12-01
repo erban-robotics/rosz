@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use hiroz::Builder as _;
-use hiroz::entity::EndpointKind;
+use hiroz::entity::{EndpointKind, Entity};
 use hiroz::msg::ZMessage;
 use hiroz::pubsub::ZPub;
 
@@ -100,5 +100,19 @@ impl Publisher {
     /// 图里此话题的订阅端个数 (同 rclpy `get_subscription_count`).
     pub fn subscription_count(&self) -> usize {
         self.transport.node().graph().get_entities_by_topic(EndpointKind::Subscription, self.topic()).len()
+    }
+
+    /// 收得到本发布端消息的别的会话的订阅端个数: 类型与其 hash 都一致, 不算本会话自己的订阅.
+    pub fn remote_subscription_count(&self) -> usize {
+        let own = &self.zpub.entity;
+        let session = own.node.as_ref().map(|node| node.z_id);
+        let subscriptions = self.transport.node().graph().get_entities_by_topic(EndpointKind::Subscription, &own.topic);
+        let is_remote = |entity: &Entity| match entity {
+            Entity::Endpoint(endpoint) => {
+                endpoint.type_info == own.type_info && endpoint.node.as_ref().map(|node| node.z_id) != session
+            }
+            Entity::Node(_) => false,
+        };
+        subscriptions.iter().filter(|entity| is_remote(entity)).count()
     }
 }

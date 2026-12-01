@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use rosz_access::{CallError, Error, GoalCallbacks, GoalHandle, GoalStatus, Session, Value};
+use rosz_access::{CallError, Error, GoalCallbacks, GoalHandle, GoalStatus, Session, Value, to_message};
 use serde_json::{Value as Json, json};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::request::{Target, to_message};
+use crate::request::Target;
 use crate::{Failure, print_line};
 
 /// 从开始取消到等到终态最多这么久. 要在 `docker stop` 的 10 s 宽限之内把没有确认的提示写出来
@@ -79,7 +79,7 @@ pub async fn run(session: &Session, target: &Target, json: &Json, timeout: Durat
     is_finished.store(true, Ordering::Release);
     match (outcome, stopped) {
         (Ok((status, result)), stopped) => {
-            print_line(&json!({ "status": status_name(status), "result": result.to_json() }));
+            print_line(&json!({ "status": status.name(), "result": result.to_json() }));
             let is_success = status == GoalStatus::Succeeded && stopped.is_none();
             Ok(if is_success { ExitCode::SUCCESS } else { ExitCode::FAILURE })
         }
@@ -160,16 +160,4 @@ impl Signals {
 /// 提示写 stderr, 写不了就算了 (如终端已断开).
 fn note(text: &str) {
     let _ = writeln!(std::io::stderr(), "{text}");
-}
-
-fn status_name(status: GoalStatus) -> &'static str {
-    match status {
-        GoalStatus::Unknown => "UNKNOWN",
-        GoalStatus::Accepted => "ACCEPTED",
-        GoalStatus::Executing => "EXECUTING",
-        GoalStatus::Canceling => "CANCELING",
-        GoalStatus::Succeeded => "SUCCEEDED",
-        GoalStatus::Canceled => "CANCELED",
-        GoalStatus::Aborted => "ABORTED",
-    }
 }

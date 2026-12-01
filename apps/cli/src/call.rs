@@ -3,10 +3,10 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rosz_access::Session;
+use rosz_access::{Session, to_message};
 use serde_json::Value as Json;
 
-use crate::request::{Target, to_message};
+use crate::request::Target;
 use crate::{Failure, print_line};
 
 pub async fn run(session: &Session, target: &Target, json: &Json, timeout: Duration) -> Result<ExitCode, Failure> {

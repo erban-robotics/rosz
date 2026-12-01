@@ -14,6 +14,7 @@ mod collect;
 mod failure;
 mod graph;
 mod publish;
+mod request;
 mod service;
 mod session;
 mod shm;
@@ -37,6 +38,7 @@ pub use collect::{
 };
 pub use failure::{BoxError, Failure, FailureHook, FailureKind, FailureOptions, FailureReporter};
 pub use publish::{Publisher, QosProfile};
+pub use request::to_message;
 pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
 pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value, msg, unknown_field};
 pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
