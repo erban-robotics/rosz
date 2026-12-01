@@ -1,6 +1,6 @@
 # rosz
 
-不装 ROS 即可接入 ROS 2 (rmw_zenoh), 读写话题, 收发服务与 action: 直连 Zenoh router, 靠 liveliness token 发现对端, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + nav2_msgs + map_msgs + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
+不装 ROS 即可接入 ROS 2 (rmw_zenoh), 读写话题, 收发服务与 action: 直连 Zenoh router, 靠 liveliness token 发现对端, 按内置 `.msg` / `.srv` / `.action` (common_interfaces jazzy 全套 + nav2_msgs + map_msgs + geographic_msgs + audio_common_msgs + erban 自定义) 通用解码, 并解码 JPEG 与深度 (`16UC1; zstd`, `16UC1; compressedDepth`). 同一份 Rust 代码出 Rust 库, Python wheel, 浏览器 WASM 与 `rosz` 命令行; 另有共享可视化 UI 包 rosz-ui (`packages/rosz-ui`, ADP, erban-caring webapp 与查看器共用).
 
 支持订阅 (含缓存订阅), 发布, TF 查询, 采集写 MCAP, 服务与 action 的 server 与 client. 只实现协议与标准语义, 不是框架, 不依赖任何 ROS 包. 传输层建在 hiroz 0.2.1 之上 (rmw_zenoh 线协议, 按类型名 + hash 的原始订阅与 ROS 图; zenoh 钉 1.9.0, 与现场 rmw_zenoh_cpp 0.2.13 / router 1.7.2 互通), 以 client 模式连 router.
 
@@ -509,7 +509,7 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 ## 开发与测试
 
 ```bash
-cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 215 个消息, 67 个服务 (各含请求/应答/事件) 与 3 个 action (各含全部派生类型) RIHS01 对照 rosidl
+cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 228 个消息, 71 个服务 (各含请求/应答/事件) 与 22 个 action (各含全部派生类型) RIHS01 对照 rosidl
 bindings/wasm/build.sh && node --test bindings/wasm/test/decode.test.mjs
 npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + eslint + vitest
 node --test apps/view/web/test/layout.test.ts              # 查看器: 旧存储的迁移, 专注模式 (Node 24+, 直接跑 TypeScript)

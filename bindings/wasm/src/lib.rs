@@ -16,7 +16,7 @@ pub struct Decoder {
 
 #[wasm_bindgen]
 impl Decoder {
-    /// 含全部内置类型 (common_interfaces jazzy + nav2_msgs + map_msgs + audio_common_msgs + erban 自定义).
+    /// 含全部内置类型 (common_interfaces jazzy + nav2_msgs + map_msgs + geographic_msgs + audio_common_msgs + erban 自定义).
     #[wasm_bindgen(constructor)]
     pub fn new() -> Decoder {
         Decoder { registry: Registry::builtin() }

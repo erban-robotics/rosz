@@ -127,7 +127,7 @@ def rosidl_hashes():
         for entry in data["type_hashes"]:
             if entry["type_name"] == name or ("/msg/" not in name and entry["type_name"].startswith(f"{name}_")):
                 hashes[entry["type_name"]] = entry["hash_string"]
-    # 依赖带进来而 rosz 没有的包 (如 nav2_msgs 的 action 才用到的 geographic_msgs) 不收
+    # 容器里随依赖装上而 rosz 没有的包不收
     return {name: hash_string for name, hash_string in sorted(hashes.items()) if glob.glob(f"/rosz/messages/*/{name.split('/')[0]}")}
 
 

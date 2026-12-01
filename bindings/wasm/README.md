@@ -1,6 +1,6 @@
 # @erban-robotics/rosz-wasm
 
-rosz 的浏览器解码模块 (wasm-bindgen `--target web`): 按内置 `.msg` (common_interfaces jazzy + nav2_msgs + map_msgs + audio_common_msgs + erban 自定义) 解码 ROS 2 CDR, 算 RIHS01, 解压深度.
+rosz 的浏览器解码模块 (wasm-bindgen `--target web`): 按内置 `.msg` (common_interfaces jazzy + nav2_msgs + map_msgs + geographic_msgs + audio_common_msgs + erban 自定义) 解码 ROS 2 CDR, 算 RIHS01, 解压深度.
 
 ```js
 import init, { Decoder, decodeDepth } from "@erban-robotics/rosz-wasm";
