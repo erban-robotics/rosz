@@ -63,10 +63,9 @@ function PoseAxes() {
 
 /**
  * 坐标变换: 该时刻有变换的各子坐标系与其父坐标系画一组短坐标轴并标名字, 子到父画连线. 坐标系集合变了才经React重渲,
- * 位姿直接写矩阵. 俯视地图里名字带底色, 落在近白的地图上也看得清.
+ * 位姿直接写矩阵. 名字带底色, 落在近白的地图或点云上也看得清.
  */
 function TransformLayer3d({ layer }: { layer: SceneTransformLayer }) {
-  const isTopView = useContext(TopViewContext)
   const index = useMemo(() => transformIndex(layer), [layer])
   const [shown, setShown] = useState<string[]>([])
   const groups = useRef(new Map<string, THREE.Group>())
@@ -127,7 +126,7 @@ function TransformLayer3d({ layer }: { layer: SceneTransformLayer }) {
         <group key={frame} ref={(group) => attach(frame, group)} matrixAutoUpdate={false}>
           <PoseAxes />
           <Html
-            className={`pointer-events-none font-mono text-[11px] whitespace-nowrap text-foreground-secondary ${isTopView ? 'rounded-sm bg-surface-2/90 px-1' : ''}`}
+            className="pointer-events-none rounded-sm bg-surface-2/90 px-1 font-mono text-[11px] whitespace-nowrap text-foreground-secondary"
             style={{ transform: 'translate(4px, -50%)' }}
           >
             {frame}
