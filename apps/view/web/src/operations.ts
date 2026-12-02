@@ -7,15 +7,27 @@
 import type { PlanarPose } from '@erban-robotics/rosz-ui'
 import type { PickTool } from './poses'
 
-export type Tool = PickTool | 'call'
+export type Tool = PickTool | 'call' | 'editMap'
 
 export type Action =
   | { op: 'publish'; topic: string; type: string; json: string; stamp: boolean }
   | { op: 'call'; name: string; type: string; json: string; timeoutSec: number }
   | { op: 'sendGoal'; name: string; type: string; json: string }
 
-/** 等确认的内容. 后端补全之后 `isReady` 才为 true; `pose` 为点选的位姿 */
-export type Draft = { action: Action; pose: PlanarPose | null; isReady: boolean }
+/** 应答显示成什么 */
+export type Verdict = Pick<Activity, 'isProblem' | 'status' | 'message'>
+
+/**
+ * 等确认的内容. 后端补全之后 `isReady` 才为 true; `pose` 为点选的位姿. 内容太长不便逐行看的, 确认时显示 `summary` 代替 JSON;
+ * 服务按 `onReply` 判断应答, 没给的不判断
+ */
+export type Draft = {
+  action: Action
+  pose: PlanarPose | null
+  isReady: boolean
+  summary?: string[]
+  onReply?: (json: string) => Verdict
+}
 
 /** 一次已发出的操作. `isActive` 为没有结论, goal 则为没确认停下 */
 export type Activity = {
@@ -29,6 +41,7 @@ export type Activity = {
   result?: string
   /** 取消的进展 */
   cancel?: string
+  onReply?: Draft['onReply']
 }
 
 export type OperationsState = {
@@ -120,7 +133,10 @@ export function createOperations(send: (message: Message) => void) {
       update(id, { isActive: false, isProblem: true, status, message: reply.message as string })
     } else if (typeof reply.subscriptions === 'number')
       update(id, { isActive: false, status: `已发布, 有 ${reply.subscriptions} 个订阅者` })
-    else update(id, { isActive: false, status: '已应答', result: shorten(reply.json) })
+    else {
+      const verdict = state.activities.find((activity) => activity.id === id)?.onReply?.(reply.json as string)
+      update(id, { isActive: false, status: '已应答', result: verdict ? undefined : shorten(reply.json), ...verdict })
+    }
   }
 
   return {
@@ -152,13 +168,18 @@ export function createOperations(send: (message: Message) => void) {
         if (state.draft === draft) set({ draft: null, issue: (reason as Error).message })
       }
     },
+    /** 已经核对过的服务请求, 等人确认 */
+    prepareCall(action: Extract<Action, { op: 'call' }>, summary: string[], onReply: NonNullable<Draft['onReply']>) {
+      set({ draft: { action, pose: null, isReady: true, summary, onReply }, issue: null })
+    },
     /** 发出等确认的内容 (须是人看到的那一份). 点选发完即退出 */
     confirm(draft: Draft) {
       if (state.draft !== draft || !draft.isReady) return
       lastId += 1
-      const { action } = draft
-      const activity: Activity = { id: lastId, action, isActive: true, isProblem: false, status: '已发出, 等答复' }
-      set({ draft: null, tool: state.tool === 'call' ? 'call' : null, activities: [activity, ...state.activities] })
+      const { action, onReply } = draft
+      const activity: Activity = { id: lastId, action, isActive: true, isProblem: false, status: '已发出, 等答复', onReply }
+      const tool = state.tool === 'call' || state.tool === 'editMap' ? state.tool : null
+      set({ draft: null, tool, activities: [activity, ...state.activities] })
       send({ ...action, id: activity.id })
     },
     cancelGoal(id: number) {

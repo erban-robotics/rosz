@@ -11,7 +11,7 @@ rosz 的共享可视化 UI 包: 数据源状态, 播放时钟与回放 / 实时�
 产物挂在 rosz 的 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台, 依赖写下载地址精确钉版本:
 
 ```json
-"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.8.0/erban-robotics-rosz-ui-0.8.0.tgz"
+"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.9.0/erban-robotics-rosz-ui-0.9.0.tgz"
 ```
 
 npm 12 起默认拒装远程 tgz, 项目 `.npmrc` 写 `allow-remote=all`. 本包依赖同一 Release 上同版本的 rosz-wasm tgz, 随之装上. 0.3.0 及以前在旧仓库 erban-robotics/rosz-ui 的 Release.
@@ -115,7 +115,7 @@ const playback = useLivePlayback(dataSource)
 - 样本 (`Sample`: 接收时刻, 可选采样时刻, 内容): 离线按段 `write` (段内样本到齐, 此后该段算已覆盖) 或一次写全 `writeStatic` (不淘汰); 实时 `append`. 内容按通道种类: 图像为 `ImagePayload` (压缩字节 + `format`), 结构化消息为 `MessagePayload` (原始 CDR), 序列为 `{ times, columns }`, 事件为 `QualityCheckEvent` / `TaskEvent`, 叠加与空间为各自的一帧 (见 `image-overlay.ts`, `spatial-layers.ts`)
 - 视频图像 (`format`为`h264` / `av1`, 即`foxglove_msgs/CompressedVideo.format`的写法): 一条样本一帧, 不重复写同一帧 (同步帧表里一条消息占多个帧号时也只写一条). H.264为Annex B, 每个关键帧前带SPS/PPS, 无B帧; AV1为一个时间单元的OBU序列, 关键帧含Sequence Header. 每条给`isKeyframe`; 离线通道的`frames.keyframeIndices`给关键帧帧号 (升序, 如ADP由回放MCAP文件尾`video_keyframes` Metadata的log_time换算). 图像面板据此把需求窗口起点前移到播放头前最近的关键帧, 适配器照常取窗口内样本加起点前一条, 不必特殊处理. 关键帧到播放头之间须连续覆盖才解, 否则显示加载中; 解码用WebCodecs `VideoDecoder`, 每路一个, 顺序播放增量喂, 跳转与不连续时从关键帧重解
 - 空间通道 (3D 场景, 见 `src/scene3d/scene-layers.ts`): `type` 为细分种类 (`transform` `pose` `point_cloud` `keypoints_3d`) 时内容为 `spatial-layers.ts` 的各形状, 坐标系给在目录 `properties.frame` (坐标变换另给 `childFrame`); 也可用两种自带坐标系的通用形状: `TransformsSample` (一条多个坐标变换, 如 ROS 的 TFMessage) 与 `PackedPointCloudSample` (点为 Float32Array, 可带颜色与 `frame`). 实时话题可直接写原始 CDR (`MessagePayload`), `type` 为 ROS 类型 `tf2_msgs/msg/TFMessage` / `sensor_msgs/msg/PointCloud2` (`rosSpatialKind` 判断), 由场景渲染时用 rosz-wasm 解, 与结构化消息同一约定. 内容不带 `time` 时取样本在当前时间轴上的时刻. 大消息 (点云) 在目录标 `keepLatest`, 实时只留最新一条
-- 栅格与图形: 空间通道的 `type` 为 `grid` (内容 `GridSample`) 或 `shapes` (内容 `ShapesSample`, 椭球, 箭头与折线), 也可为 ROS 类型 `OccupancyGrid` `MarkerArray` 写原始 CDR; `Path` `PolygonStamped` `PoseStamped` `PoseWithCovarianceStamped` 的空间通道或结构化消息通道也能画. `sceneKindOf` 判断能不能画 (`spatialKindOf` `SPATIAL_LAYER_KINDS` 不含这两种). 栅格配色取目录 `properties.palette` (`map` / `costmap`), 没给时名字含 `costmap` 的为代价地图. 栅格增量与 MarkerArray 要逐条累积, 实时适配器收到即解, 经 `createGridMerger` / `createMarkerStore` 合并后写 `GridSample` / `ShapesSample` 并标 `keepLatest`; 直接写 MarkerArray 的 CDR 时只看单条, 不计有效期
+- 栅格与图形: 空间通道的 `type` 为 `grid` (内容 `GridSample`) 或 `shapes` (内容 `ShapesSample`, 椭球, 箭头与折线), 也可为 ROS 类型 `OccupancyGrid` `MarkerArray` 写原始 CDR; `Path` `PolygonStamped` `PoseStamped` `PoseWithCovarianceStamped` 的空间通道或结构化消息通道也能画. `sceneKindOf` 判断能不能画 (`spatialKindOf` `SPATIAL_LAYER_KINDS` 不含这两种). 栅格配色取目录 `properties.palette` (`map` / `costmap` / `localCostmap`), 没给时名字含 `costmap` 的为代价地图, 其中还含 `local` 的为 `localCostmap` (低饱和的蓝紫与橙两种色调, 叠在一起分得清). 栅格增量与 MarkerArray 要逐条累积, 实时适配器收到即解, 经 `createGridMerger` / `createMarkerStore` 合并后写 `GridSample` / `ShapesSample` 并标 `keepLatest`; 直接写 MarkerArray 的 CDR 时只看单条, 不计有效期
 - 需求窗口: `onDemandChange` 订阅, `demandWindows()` 读 `{ 通道集合, 时间范围, 分辨率提示 }`, 把缺的取来写入 (含窗口起点前最近一条); 取失败 `reportError`. 实时适配器据此决定订阅哪些话题
 - 不连续: 实时重连或丢帧时 `markDiscontinuity()`; 回放的跳转, 步进, 循环回绕与切轴由包内记
 
@@ -130,6 +130,8 @@ const playback = useLivePlayback(dataSource)
 - 俯视地图: `projection` 为 `top` (视图描述与 `Scene3dView` 都有, 缺省 `perspective`) 时换成沿基座标系 z 轴往下看的正交相机, 只能平移, 缩放与转 `rotation` 度 (画面逆时针, 只转显示), 显示光标处的坐标, 不画地面网格与原点坐标轴, 不参与同步视角 (正交与透视的视角不能互换). 各类图层按种类分段叠放 (见 `src/scene3d/TopView.tsx`), 不受真实高度影响; `LineMaterial` 按米定宽的算法假定透视相机, 地图里随缩放换算成像素宽. 栅格缩小时用自备的多级贴图, 逐级取占据值最大的 (未知最小) 且不插值, 一格厚的墙不会消失或变淡 (比实际粗). 坐标轴在屏幕上有最短长度. 人动过画面后换图层不再取景
 - 视图绑定除通道自身的种类外, 另有 `drawable` (3D 场景能画的任意通道, 一般配 `name`) 与 `map` (栅格, 路径, 多边形, 位姿, 见 `isMapChannel`); 它们只在布局里写了才有, 自动排布与 "添加视图" 不用. `toggleChannel` 在场景视图里增删一个通道. `frameFallback` 为 true 时 `frame` 只是优先用的
 - 专注模式: `ViewComposition` 的 `focus` (视图 id -> 绑定) 让指定的场景视图暂时只显示这些绑定选中的通道 (可以是它没选的), 撤掉即恢复; 状态由调用方持有, 不写进视图表与本地存储. 俯视地图此时不重新取景
+- 编辑栅格: `ViewComposition` 的 `gridEditing` (`viewId` 指定哪个俯视地图) 或 `Scene3dView` 的 `gridEditing`, 不能与 `posePicking` 同时给. `channel` 指定编辑哪个栅格, `grid` 代替它显示, 由调用方给出编辑结果 (`applyGridEdits`, 只改副本). 框选与笔迹经 `onSelect` 与 `onStroke` 给出, 都是格坐标 (见 `src/scene3d/grid-edit.ts` 开头), 不受转正, 平移缩放与基座标系影响; `gridChanges` 给出两张图之间改了的格. 那个栅格没画出来时不能编辑
+- 自动转正: 俯视地图里有配色为 `map` 的栅格时左上角有按钮, 按墙的方向算出角度, 经 `onRotationChange` 交出
 - 点选位姿: `ViewComposition` 的 `posePicking` (`viewId` 指定哪个俯视地图) 或 `Scene3dView` 的 `posePicking`. 按下定位置, 拖动定朝向 (画箭头预览), 松开时 `onPick` 给出 `PlanarPose`. 坐标系为第一张显示着的地图 (配色为 `map` 的栅格) 的, 位置与朝向都换算到它里面, 不受转正, 平移缩放与基座标系影响; 换算不了, 拖得太短或被打断时不取, 由 `onFail` 说明原因. 点选时左键与单指不平移, 中键, 右键, 滚轮与双指照旧, 拖动中地图一概不动. 撤掉 `posePicking` 即退出, 没松开的作废, 平移恢复原样
 - 透视视角的取景只在换了图层或基座标系后内容首次非空时做一次, 数据更新不复位视角, 右上角 "重新取景" 手动再取; 包围盒抽样计算 (每图层至多 64 条样本, 每帧至多 2000 点)
 - 实时数据源下视图为所画通道与全部坐标变换通道设需求窗口 (适配器据此订阅), 面板藏起时清掉; 离线不设, 由适配器照常写入

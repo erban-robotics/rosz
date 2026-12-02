@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import type { Playback } from '../playback/use-playback'
+import type { GridEditing } from '../scene3d/GridEditor'
 import type { PosePicking } from '../scene3d/PosePicker'
 import type { LayerBinding, ViewSpec } from './catalog'
 
@@ -20,10 +21,15 @@ export type ViewCompositionContextValue = {
   focus?: ViewFocus
   // 点选位姿, 见`ViewComposition`的`posePicking`
   posePicking?: ViewPosePicking
+  // 编辑栅格, 见`ViewComposition`的`gridEditing`
+  gridEditing?: ViewGridEditing
 }
 
 /** 在哪个俯视地图视图里点选位姿 */
 export type ViewPosePicking = PosePicking & { viewId: string }
+
+/** 在哪个俯视地图视图里编辑栅格 */
+export type ViewGridEditing = GridEditing & { viewId: string }
 
 /** 专注模式: 视图id -> 暂时代替该视图图层的绑定. 只认3D场景视图 (含俯视地图), 其余视图与不在这里的视图照常 */
 export type ViewFocus = Readonly<Record<string, readonly LayerBinding[]>>

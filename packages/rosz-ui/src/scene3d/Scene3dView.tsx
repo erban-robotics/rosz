@@ -11,6 +11,7 @@ import { Hint } from '../ui/Hint'
 import { OptionSelect } from '../ui/OptionSelect'
 import { OnAxisOrEmpty } from '../views/OnAxisOrEmpty'
 import { MAX_GRID_SIDE } from './grid-merge'
+import type { GridEditing } from './GridEditor'
 import type { PosePicking } from './PosePicker'
 import { drawingKindOf } from './ros-shapes'
 import { rosSpatialKind } from './ros-spatial'
@@ -27,13 +28,13 @@ import { frameGraph, transformIndex } from './tf-graph'
 // three.js与r3f体积大, 3D场景单独分块按需加载
 const Scene3d = lazy(() => import('./Scene3d').then((module) => ({ default: module.Scene3d })))
 
-// 转正角度的范围与步长 (度)
+// 转正角度的范围与步长 (度). 滑块范围小才好微调: 墙两两垂直, 45度以内就能转正
 const MAXIMUM_ROTATION = 180
-const ROTATION_STEP = 0.5
+const MAXIMUM_SLIDER_ROTATION = 45
+const ROTATION_STEP = 0.05
 
 /** 俯视地图的转正: 滑块粗调, 数字框细调. 只转显示 */
 function RotationInput({ rotation, onChange }: { rotation: number; onChange: (rotation: number) => void }) {
-  const common = { min: -MAXIMUM_ROTATION, max: MAXIMUM_ROTATION, step: ROTATION_STEP }
   // 数字框里正在输入的内容, 失焦后为null. 没写完的 (如刚打了负号) 不能换回当前角度, 否则打不出负数也清不空
   const [draft, setDraft] = useState<string | null>(null)
   const change = (value: number) => {
@@ -43,19 +44,23 @@ function RotationInput({ rotation, onChange }: { rotation: number; onChange: (ro
     <div className="flex items-center gap-1 text-foreground-secondary">
       转正
       <input
-        {...common}
+        min={-MAXIMUM_SLIDER_ROTATION}
+        max={MAXIMUM_SLIDER_ROTATION}
+        step={ROTATION_STEP}
         type="range"
         aria-label="转正角度 (滑块)"
-        className="w-28 accent-primary"
+        className="w-40 accent-primary"
         value={rotation}
         onChange={(event) => change(event.target.valueAsNumber)}
         onDoubleClick={() => onChange(0)}
       />
       <input
-        {...common}
+        min={-MAXIMUM_ROTATION}
+        max={MAXIMUM_ROTATION}
+        step={ROTATION_STEP}
         type="number"
         aria-label="转正角度"
-        className="h-6 w-16 rounded-sm border bg-transparent px-1 font-mono text-foreground"
+        className="h-6 w-20 rounded-sm border bg-transparent px-1 font-mono text-foreground"
         value={draft ?? rotation}
         onChange={(event) => {
           setDraft(event.target.value)
@@ -113,6 +118,7 @@ function useRoszWhen(isNeeded: boolean): Rosz | null {
  *   光标坐标取首个地图配色的栅格的坐标系, 没有则为基座标系
  * - 给了`posePicking`即可在俯视地图上点选位姿 (透视视角不理会), 坐标系与光标坐标的相同. 没画出地图时用没画出的地图的,
  *   以便说明换算不了
+ * - 给了`gridEditing`即可在俯视地图上框选与画笔, 它的`grid`代替那个通道的栅格显示, 画出来了才能编辑
  * - `isFocused`为true (专注模式, 临时换了图层) 时俯视地图不因图层变了重新取景
  * - 实时数据源下一帧至多重算一次 (TF可达几百Hz), 坐标变换只留各子坐标系最新的一条 (播放头总在最新处, 旧的画不到)
  */
@@ -130,6 +136,7 @@ export function Scene3dView({
   onRotationChange,
   isFocused = false,
   posePicking,
+  gridEditing,
 }: {
   // 要画的通道: 末端位置序列, 空间通道与能画的结构化消息 (路径, 多边形, 位姿), 其余忽略
   channels: ChannelInfo[]
@@ -147,6 +154,7 @@ export function Scene3dView({
   onRotationChange?: (rotation: number) => void
   isFocused?: boolean
   posePicking?: PosePicking
+  gridEditing?: GridEditing
 }) {
   const isTopView = projection === 'top'
   const [ownRotation, setOwnRotation] = useState(0)
@@ -204,9 +212,17 @@ export function Scene3dView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usedChannels, state, zero, axis, rosz, isLive, versions])
 
+  const editedChannel = isTopView ? gridEditing?.channel : undefined
+  const editedGrid = gridEditing?.grid
   const layers = useMemo(
-    () => spatialChannels.flatMap((channel) => builds.get(channel.id)?.layer ?? []),
-    [spatialChannels, builds],
+    () =>
+      spatialChannels.flatMap((channel): SceneLayer[] => {
+        const layer = builds.get(channel.id)?.layer
+        if (!layer) return []
+        if (layer.kind !== 'grid' || channel.id !== editedChannel || !editedGrid) return [layer]
+        return [{ ...layer, samples: [{ ...layer.samples.at(-1)!, grid: editedGrid }] }]
+      }),
+    [spatialChannels, builds, editedChannel, editedGrid],
   )
   const transforms = useMemo(
     () =>
@@ -250,6 +266,8 @@ export function Scene3dView({
   )
 
   const notes: string[] = []
+  // 还没收到消息的: 多是只在某些时候才发的 (如导航时才有的路径), 不算出错, 只合成一条短提示
+  const waiting: string[] = []
   const skipped = [
     ...sceneTracks.filter((track) => !drawnTracks.includes(track)).map((track) => `${track.label}在坐标系${track.frame}`),
     ...layers
@@ -265,7 +283,7 @@ export function Scene3dView({
     else if (error) notes.push(`${channel.name}出错: ${error.message}`)
     else if (channel.issue || (build && !build.layer && build.issue)) invalid.push(channel.name)
     else if (build?.isWaitingDecoder && !build.layer) notes.push(`${channel.name}等待解码模块`)
-    else if (isLive && !build?.layer) notes.push(`${channel.name}等待数据`)
+    else if (isLive && !build?.layer) waiting.push(channel.name)
   }
   if (invalid.length > 0) notes.push(`${invalid.join(', ')}的内容无法识别, 未画`)
   for (const layer of drawnLayers)
@@ -281,11 +299,13 @@ export function Scene3dView({
         notes.push(`${layer.name}中${unsupported.map(([type, count]) => `${count}个${type}`).join(', ')}不支持, 未画`)
     }
 
-  const mapFrame = (candidates: SceneLayer[]) => {
+  const mapGrid = (candidates: SceneLayer[]) => {
     const mapLayer = candidates.find((layer) => layer.kind === 'grid' && layer.palette === 'map')
-    return mapLayer ? layerFrames(mapLayer)[0] : null
+    return mapLayer?.kind === 'grid' ? mapLayer.samples.at(-1)!.grid : null
   }
-  const cursorFrame = mapFrame(drawnLayers)
+  const drawnMap = mapGrid(drawnLayers)
+  const cursorFrame = drawnMap?.frame ?? null
+  const isEditedDrawn = drawnLayers.some((layer) => layer.channel === editedChannel)
   const options = [...new Set([...(frame ? [frame] : []), ...graph.frames])].sort()
   const chooseFrame = (next: string) => (onFrameChange ? onFrameChange(next) : setChosenFrame(next))
   return (
@@ -323,6 +343,11 @@ export function Scene3dView({
               {notes.join('; ')}
             </p>
           )}
+          {waiting.length > 0 && (
+            <Hint text={`还没收到消息 (没有发布者, 或只在某些时候才发): ${waiting.join(', ')}`}>
+              <span className="text-foreground-tertiary">{waiting.length}个话题还没有消息</span>
+            </Hint>
+          )}
         </div>
         <div className="min-h-0 flex-1">
           <Suspense fallback={<p className="text-sm text-muted-foreground">3D视图加载中</p>}>
@@ -339,8 +364,11 @@ export function Scene3dView({
               rotation={shownRotation}
               isFocused={isFocused}
               cursorFrame={cursorFrame}
-              pickFrame={cursorFrame ?? mapFrame(layers)}
+              pickFrame={cursorFrame ?? mapGrid(layers)?.frame ?? null}
               posePicking={posePicking}
+              gridEditing={isEditedDrawn ? gridEditing : undefined}
+              straightenedGrid={drawnMap}
+              onRotationChange={onRotationChange ?? setOwnRotation}
             />
           </Suspense>
         </div>

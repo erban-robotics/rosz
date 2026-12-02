@@ -29,7 +29,7 @@ function parseScene(scene: unknown): { scene: LegacyScene; issues: string[] } {
 
 function parse(value: unknown): { description?: LayoutDescription; issues: string[] } {
   if (!isObject(value)) return { issues: ['顶层应为对象'] }
-  const issues = unknownKeys(value, ['panels', 'scene3d'], '顶层')
+  const issues = unknownKeys(value, ['panels', 'scene3d', 'mapEditing'], '顶层')
   if (value.panels === undefined && value.scene3d === undefined) return { issues }
   let panels: LayoutDescription | undefined
   if (value.panels !== undefined) {
@@ -44,9 +44,19 @@ function parse(value: unknown): { description?: LayoutDescription; issues: strin
   return issues.length > 0 ? { issues } : { description: withScene(panels, parsed.scene), issues }
 }
 
+/** `--layout` 给的地图编辑的保存服务, 每次打开都用, 不存进浏览器; 没给或有误为空 */
+export function readSaveService(value: unknown): { service: string; issues: string[] } {
+  if (!isObject(value) || value.mapEditing === undefined) return { service: '', issues: [] }
+  const { mapEditing } = value
+  if (!isObject(mapEditing)) return { service: '', issues: ['mapEditing 应为对象'] }
+  const issues = unknownKeys(mapEditing, ['service'], 'mapEditing ')
+  if (typeof mapEditing.service !== 'string') issues.push('mapEditing.service 应为服务名')
+  return issues.length > 0 ? { service: '', issues } : { service: mapEditing.service as string, issues }
+}
+
 /** 须在面板渲染前调用一次. 返回格式错误, 有错则整份不用 */
 export function applyStartupLayout(value: unknown): string[] {
   const { description, issues } = parse(value)
   if (issues.length === 0 && description) setInitialLayout(description)
-  return issues
+  return [...issues, ...readSaveService(value).issues]
 }

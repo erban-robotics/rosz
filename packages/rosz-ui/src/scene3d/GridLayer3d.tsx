@@ -9,8 +9,8 @@ const OCCUPIED = 100
 const INSCRIBED = 99
 const UNKNOWN = 255
 // 代价地图叠在地图上看: 整层半透明, 未知区更淡, 免得盖住地图
-const COSTMAP_ALPHA = 170
-const COSTMAP_UNKNOWN_ALPHA = 50
+const COSTMAP_ALPHA = 150
+const COSTMAP_UNKNOWN_ALPHA = 40
 
 type Rgba = [number, number, number, number]
 
@@ -21,14 +21,24 @@ function mapColor(value: number): Rgba {
   return [level, level, level, 255]
 }
 
-// 代价地图 (同RViz): 空闲透明, 代价由蓝到红, 内切障碍青, 致命障碍品红
-function costmapColor(value: number): Rgba {
-  if (value === 0) return [0, 0, 0, 0]
-  if (value === INSCRIBED) return [0, 255, 255, COSTMAP_ALPHA]
-  if (value === OCCUPIED) return [255, 0, 255, COSTMAP_ALPHA]
-  if (value > OCCUPIED) return [112, 137, 134, COSTMAP_UNKNOWN_ALPHA]
-  const level = Math.round((255 * value) / OCCUPIED)
-  return [level, 0, 255 - level, COSTMAP_ALPHA]
+type Rgb = [number, number, number]
+// 代价地图的色调: 低代价, 高代价, 内切障碍, 致命障碍. 按RViz的排法 (代价渐变, 内切与致命各一色), 但降低饱和度, 不刺眼.
+// 全局偏蓝紫, 局部偏橙, 叠在一起也分得清
+type CostmapTones = { low: Rgb; high: Rgb; inscribed: Rgb; lethal: Rgb }
+const GLOBAL_COSTMAP_TONES: CostmapTones = { low: [95, 120, 165], high: [150, 105, 150], inscribed: [110, 150, 165], lethal: [125, 80, 125] }
+const LOCAL_COSTMAP_TONES: CostmapTones = { low: [185, 160, 95], high: [190, 120, 80], inscribed: [200, 175, 110], lethal: [165, 90, 60] }
+
+// 代价地图: 空闲透明, 代价由low渐变到high, 内切与致命障碍各一色, 未知很淡
+function costmapColor({ low, high, inscribed, lethal }: CostmapTones) {
+  return (value: number): Rgba => {
+    if (value === 0) return [0, 0, 0, 0]
+    if (value === INSCRIBED) return [...inscribed, COSTMAP_ALPHA]
+    if (value === OCCUPIED) return [...lethal, COSTMAP_ALPHA]
+    if (value > OCCUPIED) return [112, 137, 134, COSTMAP_UNKNOWN_ALPHA]
+    const ratio = value / OCCUPIED
+    const mixed = low.map((channel, index) => Math.round(channel + (high[index] - channel) * ratio)) as Rgb
+    return [...mixed, COSTMAP_ALPHA]
+  }
 }
 
 // 格值的无符号字节 -> 颜色. 约定之外的值 (101到254) 按未知
@@ -40,7 +50,8 @@ function colorTable(colorOf: (value: number) => Rgba) {
 
 const COLOR_TABLES: Record<GridPalette, Uint32Array> = {
   map: colorTable(mapColor),
-  costmap: colorTable(costmapColor),
+  costmap: colorTable(costmapColor(GLOBAL_COSTMAP_TONES)),
+  localCostmap: colorTable(costmapColor(LOCAL_COSTMAP_TONES)),
 }
 
 // 单位平面, 左下角在原点: 第0格即在左下角, 贴图第0行也在下, 不必翻转
@@ -49,7 +60,7 @@ const PLANE = new THREE.PlaneGeometry(1, 1).translate(0.5, 0.5, 0)
 // 同一平面上的栅格按画的先后叠: 代价地图在地图上, 同类里面积小的 (局部代价地图) 在大的上. 都在其余透明物体之前画
 function drawOrder(palette: GridPalette, { width, height, resolution }: GridSample) {
   const area = width * height * resolution ** 2
-  return (palette === 'costmap' ? -1 : -2) - area / (1 + area)
+  return (palette === 'map' ? -2 : -1) - area / (1 + area)
 }
 
 // 俯视地图: 取格子不小于一个像素的那级贴图里最近的一格 (偏半级后四舍五入即向上取整), 墙总有整像素的原色. 若按相邻格与相邻级

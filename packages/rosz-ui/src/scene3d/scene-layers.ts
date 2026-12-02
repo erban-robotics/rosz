@@ -47,7 +47,7 @@ export type ScenePointsLayer = LayerBase & {
   kind: 'point_cloud' | 'keypoints_3d'
   samples: { time: number; points: PointsFrame }[]
 }
-export type GridPalette = 'map' | 'costmap'
+export type GridPalette = 'map' | 'costmap' | 'localCostmap'
 export type SceneGridLayer = LayerBase & {
   kind: 'grid'
   palette: GridPalette
@@ -86,9 +86,13 @@ type Content =
   | { issue: string }
 type Properties = { frame?: string; childFrame?: string; palette?: GridPalette }
 
-// 栅格配色: 目录给了`palette`即用它, 否则按Nav2的命名习惯, 名字里有costmap的 (如`/global_costmap/costmap`) 用代价地图配色
+// 栅格配色: 目录给了`palette`即用它, 否则按Nav2的命名习惯, 名字里有costmap的 (如`/global_costmap/costmap`) 用代价地图配色,
+// 其中还有local的 (如`/local_costmap/costmap`) 换一种色调, 叠在全局的上面也分得清
 function paletteOf({ name, properties }: ChannelInfo): GridPalette {
-  return (properties as Properties | undefined)?.palette ?? (name.includes('costmap') ? 'costmap' : 'map')
+  const palette = (properties as Properties | undefined)?.palette
+  if (palette) return palette
+  if (!name.includes('costmap')) return 'map'
+  return name.includes('local') ? 'localCostmap' : 'costmap'
 }
 
 // 内容对象 -> 换算结果; 与通道的说明 (坐标系) 有关的部分按说明另记一层

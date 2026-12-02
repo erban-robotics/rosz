@@ -4,7 +4,10 @@ import { Component, type ComponentRef, type ReactNode, useCallback, useEffect, u
 import * as THREE from 'three'
 import { type TcpTrack, TARGET_OPACITY, trackColor } from './trajectory'
 import { sceneBounds } from './spatial-bounds'
+import { type GridEditing, GridEditor, GridEditorPreview } from './GridEditor'
+import type { GridSample } from './grid-merge'
 import { PosePicker, type PosePicking } from './PosePicker'
+import { straightRotation } from './straighten'
 import { type Placer, PlacementContext, placeObject, TopViewContext, usePlacement } from './placement'
 import type { SceneLayer, SceneTransformLayer } from './scene-layers'
 import { SpatialLayer3d } from './SpatialLayer3d'
@@ -230,7 +233,7 @@ class SceneBoundary extends Component<{ resetKey: string; children: ReactNode },
  * `syncCamera`为true时与其他开了同步的3D场景共用视角.
  * `isTopView`为true时是俯视地图: 正交相机往下看, 只能平移, 缩放与转`rotation`度 (见`TopView.tsx`), 不参与同步视角, 不画地面网格与
  * 原点坐标轴, 没有图层时也留着画布 (专注模式换图层不丢视角), 右上角显示光标处在`cursorFrame`里的坐标; 给了`posePicking`即可在
- * `pickFrame`里点选位姿.
+ * `pickFrame`里点选位姿, 给了`gridEditing`即可框选与画笔; 给了`straightenedGrid`时左上角可按它的墙自动转正.
  */
 export function Scene3d({
   tracks,
@@ -247,6 +250,9 @@ export function Scene3d({
   cursorFrame = null,
   pickFrame = null,
   posePicking,
+  gridEditing,
+  straightenedGrid = null,
+  onRotationChange,
 }: {
   tracks: TcpTrack[]
   layers?: SceneLayer[]
@@ -263,7 +269,11 @@ export function Scene3d({
   cursorFrame?: string | null
   pickFrame?: string | null
   posePicking?: PosePicking
+  gridEditing?: GridEditing
+  straightenedGrid?: GridSample | null
+  onRotationChange?: (rotation: number) => void
 }) {
+  const svgRef = useRef<SVGSVGElement>(null)
   const cursorRef = useRef<HTMLOutputElement>(null)
   const [isUnsupported] = useState(() => !isWebGLAvailable())
   const [reframes, setReframes] = useState(0)
@@ -289,6 +299,12 @@ export function Scene3d({
       ),
     [transforms, baseFrame, clock],
   )
+
+  const straighten = () => {
+    const frames = lastFramesRef.current
+    const next = straightenedGrid && frames && straightRotation(straightenedGrid, frames)
+    if (typeof next === 'number') onRotationChange?.(next)
+  }
 
   if (!isTopView && tracks.length === 0 && layers.length === 0)
     return <p className="text-sm text-muted-foreground">没有可画的末端位置序列或空间图层</p>
@@ -364,13 +380,14 @@ export function Scene3d({
                   contentKey={contentKey}
                   rotation={rotation}
                   isFocused={isFocused}
-                  isPicking={posePicking !== undefined}
+                  isPicking={posePicking !== undefined || gridEditing !== undefined}
                   computeBounds={computeBounds}
                 />
                 <CursorCoordinates frame={cursorFrame} baseFrame={baseFrame} framesRef={lastFramesRef} outputRef={cursorRef} />
                 {posePicking && (
                   <PosePicker frame={pickFrame} baseFrame={baseFrame} framesRef={lastFramesRef} picking={posePicking} />
                 )}
+                {gridEditing && <GridEditor editing={gridEditing} framesRef={lastFramesRef} svgRef={svgRef} />}
               </>
             ) : (
               <CameraRig
@@ -383,14 +400,31 @@ export function Scene3d({
           </Canvas>
         </SceneBoundary>
       )}
+      {gridEditing && !isUnsupported && (
+        <>
+          <GridEditorPreview svgRef={svgRef} />
+          <div className="absolute top-8 left-1/2 w-max -translate-x-1/2">{gridEditing.overlay}</div>
+        </>
+      )}
       {!isUnsupported && (
-        <button
-          type="button"
-          className="press absolute top-1 left-2 rounded-sm border border-transparent px-1.5 py-0.5 text-xs text-foreground-tertiary hover:text-foreground"
-          onClick={() => setReframes((count) => count + 1)}
-        >
-          重新取景
-        </button>
+        <div className="absolute top-1 left-2 flex flex-col items-start text-xs text-foreground-tertiary">
+          <button
+            type="button"
+            className="press rounded-sm border border-transparent px-1.5 py-0.5 hover:text-foreground"
+            onClick={() => setReframes((count) => count + 1)}
+          >
+            重新取景
+          </button>
+          {isTopView && straightenedGrid && (
+            <button
+              type="button"
+              className="press rounded-sm border border-transparent px-1.5 py-0.5 hover:text-foreground"
+              onClick={straighten}
+            >
+              自动转正
+            </button>
+          )}
+        </div>
       )}
       {isTopView && (
         <output

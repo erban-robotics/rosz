@@ -3,8 +3,9 @@
  * 以及点选时的专注模式. 状态见 operations.ts.
  */
 import type { ViewPosePicking } from '@erban-robotics/rosz-ui'
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { enterFocus } from './focus'
+import { BUTTON, INPUT } from './controls'
 import { type Action, type Activity, contentType, type Draft, type Operations, type Tool } from './operations'
 import { PICK_TOOLS, type PickTool, poseMessage } from './poses'
 
@@ -12,12 +13,11 @@ const TOOLS: [Tool, string][] = [
   ['goal', PICK_TOOLS.goal.label],
   ['initialPose', PICK_TOOLS.initialPose.label],
   ['call', '服务与动作'],
+  ['editMap', '编辑地图'],
 ]
 const OP_TEXT: Record<Action['op'], string> = { publish: '发布', call: '调服务', sendGoal: '发 goal' }
 const DEFAULT_CALL_TIMEOUT_SEC = 60
 
-const BUTTON = 'rounded-sm border px-2 py-1 disabled:opacity-40'
-const INPUT = 'rounded-sm border border-line bg-transparent px-1.5 py-1 font-mono text-foreground'
 const CONTENT = 'overflow-auto rounded-sm bg-surface-2 p-1.5 font-mono text-[11px] whitespace-pre-wrap break-all'
 
 const nameOf = (action: Action) => (action.op === 'publish' ? action.topic : action.name)
@@ -27,17 +27,26 @@ export function useOperations(operations: Operations) {
 }
 
 /**
- * 点选工具: 选中且有看得见的俯视地图 (`mapView` 为其 id) 时, 在它上面点选, 同时只留地图相关的图层. Esc 退出.
+ * 点选工具: 选中且有看得见的俯视地图 (`mapView` 为其 id) 时, 在它上面点选, 同时只留地图相关的图层: 这个视图里本来选着的
+ * 地图类话题 (`shownMapTopics`), 没有时才用全部地图类话题. 不用全部: 代价地图的各层也是栅格, 有的不在地图系里
+ * (如 Nav2 局部代价地图的静态层, 按 odom 系发整张图), 画出来是一张错位的图. Esc 退出.
  * `topics` 为各工具发到的话题
  */
-export function usePicking(operations: Operations, mapView: string | undefined, topics: Record<PickTool, string>) {
+export function usePicking(
+  operations: Operations,
+  mapView: string | undefined,
+  shownMapTopics: string[],
+  topics: Record<PickTool, string>,
+) {
   const { tool, draft } = useOperations(operations)
-  const pickTool = tool === 'call' ? null : tool
+  const pickTool = tool === 'goal' || tool === 'initialPose' ? tool : null
   const viewId = pickTool === null ? undefined : mapView
+  const focusKey = shownMapTopics.join('\n')
   useEffect(() => {
     if (viewId === undefined) return
-    return enterFocus(viewId, [{ kind: 'map' }])
-  }, [viewId])
+    const names = focusKey === '' ? [] : focusKey.split('\n')
+    return enterFocus(viewId, names.length > 0 ? names.map((name) => ({ kind: 'drawable', name })) : [{ kind: 'map' }])
+  }, [viewId, focusKey])
   useEffect(() => {
     if (pickTool === null) return
     const onKey = (event: KeyboardEvent) => {
@@ -105,11 +114,14 @@ export function OperationPanel({
   hasMap,
   topics,
   onTopicsChange,
+  mapEditor,
 }: {
   operations: Operations
   hasMap: boolean
   topics: Record<PickTool, string>
   onTopicsChange: (topics: Record<PickTool, string>) => void
+  /** 编辑地图的面板, 选了这个工具才显示 */
+  mapEditor: ReactNode
 }) {
   const { tool, draft, issue, activities } = useOperations(operations)
   if (tool === null && activities.length === 0) return null
@@ -136,6 +148,7 @@ export function OperationPanel({
         </section>
       )}
       {tool === 'call' && <CallForm operations={operations} />}
+      {tool === 'editMap' && mapEditor}
       {issue && (
         <p role="alert" className="text-status-danger">
           {issue}
@@ -148,7 +161,7 @@ export function OperationPanel({
 }
 
 function Confirmation({ draft, operations }: { draft: Draft; operations: Operations }) {
-  const { action, pose, isReady } = draft
+  const { action, pose, isReady, summary } = draft
   if (!isReady) return <p>正在检查内容</p>
   return (
     <section aria-label="确认" className="flex flex-col gap-1 rounded-sm border-2 border-status-warning p-2">
@@ -165,7 +178,15 @@ function Confirmation({ draft, operations }: { draft: Draft; operations: Operati
       )}
       {action.op === 'call' && <p>超时 {action.timeoutSec} s</p>}
       {action.op === 'publish' && action.stamp && <p>header.stamp 在发布时换成后端当时的时间, 其余照下面的发:</p>}
-      <pre className={`${CONTENT} max-h-72`}>{action.json}</pre>
+      {summary ? (
+        <ul className="list-inside list-disc">
+          {summary.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        <pre className={`${CONTENT} max-h-72`}>{action.json}</pre>
+      )}
       <div className="flex gap-2">
         <button
           type="button"
