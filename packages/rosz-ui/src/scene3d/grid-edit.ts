@@ -9,8 +9,8 @@ import type { GridSample } from './grid-merge'
 /** 格坐标里的一点 */
 export type GridPoint = [x: number, y: number]
 
-/** `erase`把有占据值的改成空闲 (未知不动), `unknown`设为未知, `wall`填成占据 */
-export type GridOperation = 'erase' | 'unknown' | 'wall'
+/** 把格子设成三种状态之一: `wall`占据, `free`空闲, `unknown`未知 */
+export type GridOperation = 'wall' | 'free' | 'unknown'
 
 /** 区域按格中心在不在多边形里选格; 画笔按格中心到笔迹的距离不超过`radius` (格) 选格, `radius`至少为1才不会漏掉笔迹经过的格 */
 export type GridArea = { kind: 'region'; polygon: GridPoint[] } | { kind: 'stroke'; points: GridPoint[]; radius: number }
@@ -76,17 +76,17 @@ export function gridAreaCells(grid: GridSample, area: GridArea): Set<number> {
   return cells
 }
 
-function edited(value: number, operation: GridOperation) {
+function edited(operation: GridOperation) {
   if (operation === 'wall') return OCCUPIED
   if (operation === 'unknown') return UNKNOWN
-  return value > FREE ? FREE : value
+  return FREE
 }
 
 /** 原图依次叠加各条编辑, 返回新的栅格, 不改原图 */
 export function applyGridEdits(grid: GridSample, edits: GridEdit[]): GridSample {
   const data = grid.data.slice()
   for (const { operation, area } of edits)
-    for (const index of gridAreaCells(grid, area)) data[index] = edited(data[index], operation)
+    for (const index of gridAreaCells(grid, area)) data[index] = edited(operation)
   return { ...grid, data }
 }
 

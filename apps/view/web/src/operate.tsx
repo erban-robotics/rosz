@@ -27,17 +27,26 @@ export function useOperations(operations: Operations) {
 }
 
 /**
- * 点选工具: 选中且有看得见的俯视地图 (`mapView` 为其 id) 时, 在它上面点选, 同时只留地图相关的图层. Esc 退出.
+ * 点选工具: 选中且有看得见的俯视地图 (`mapView` 为其 id) 时, 在它上面点选, 同时只留地图相关的图层: 这个视图里本来选着的
+ * 地图类话题 (`shownMapTopics`), 没有时才用全部地图类话题. 不用全部: 代价地图的各层也是栅格, 有的不在地图系里
+ * (如 Nav2 局部代价地图的静态层, 按 odom 系发整张图), 画出来是一张错位的图. Esc 退出.
  * `topics` 为各工具发到的话题
  */
-export function usePicking(operations: Operations, mapView: string | undefined, topics: Record<PickTool, string>) {
+export function usePicking(
+  operations: Operations,
+  mapView: string | undefined,
+  shownMapTopics: string[],
+  topics: Record<PickTool, string>,
+) {
   const { tool, draft } = useOperations(operations)
   const pickTool = tool === 'goal' || tool === 'initialPose' ? tool : null
   const viewId = pickTool === null ? undefined : mapView
+  const focusKey = shownMapTopics.join('\n')
   useEffect(() => {
     if (viewId === undefined) return
-    return enterFocus(viewId, [{ kind: 'map' }])
-  }, [viewId])
+    const names = focusKey === '' ? [] : focusKey.split('\n')
+    return enterFocus(viewId, names.length > 0 ? names.map((name) => ({ kind: 'drawable', name })) : [{ kind: 'map' }])
+  }, [viewId, focusKey])
   useEffect(() => {
     if (pickTool === null) return
     const onKey = (event: KeyboardEvent) => {

@@ -32,7 +32,7 @@ export function geometryOf({ frame, resolution, width, height, origin }: GridSam
 export function createMapEdits() {
   let state: MapEditsState = {
     tool: 'rectangle',
-    brushOperation: 'erase',
+    brushOperation: 'free',
     brushRadius: 3,
     selection: null,
     isShowingOriginal: false,

@@ -24,13 +24,13 @@ test('画笔选笔迹附近的格, 两次采样隔得远也不断开', () => {
   expect(row).toEqual([6, 7, 8, 9, 10, 11])
 })
 
-test('各条编辑依次叠加, 擦障碍不动未知, 不改原图; 撤掉一条等于没做过它', () => {
+test('各条编辑依次叠加, 设为空闲也改未知, 不改原图; 撤掉一条等于没做过它', () => {
   const grid = createGrid(4, 1, Int8Array.from([100, -1, 0, 100]))
   const all = { kind: 'region', polygon: [[0, 0], [4, 0], [4, 1], [0, 1]] as GridPoint[] } as const
   const left = { kind: 'region', polygon: [[0, 0], [2, 0], [2, 1], [0, 1]] as GridPoint[] } as const
   const wall = { operation: 'wall', area: left } as const
-  const erase = { operation: 'erase', area: all } as const
-  expect([...applyGridEdits(grid, [erase]).data]).toEqual([0, -1, 0, 0])
+  const erase = { operation: 'free', area: all } as const
+  expect([...applyGridEdits(grid, [erase]).data]).toEqual([0, 0, 0, 0])
   expect([...applyGridEdits(grid, [wall, erase]).data]).toEqual([0, 0, 0, 0])
   expect([...applyGridEdits(grid, [erase, wall]).data]).toEqual([100, 100, 0, 0])
   expect([...grid.data]).toEqual([100, -1, 0, 100])

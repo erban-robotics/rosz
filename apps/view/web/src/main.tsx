@@ -13,6 +13,7 @@ import {
   type ChannelInfo,
   ChannelList,
   HintProvider,
+  isMapChannel,
   type Playback,
   sceneKindOf,
   useCatalog,
@@ -100,13 +101,15 @@ function Workspace({ viewer }: { viewer: Viewer }) {
   const targets = useSceneTargets(catalog, focus)
   const mapView = targets.find((target) => target.isTopView && target.isVisible)?.id
   const [pickTopics, setPickTopics] = useState(DEFAULT_PICK_TOPICS)
-  const posePicking = usePicking(operations, mapView, pickTopics)
+  const mapTopics = targets.find((target) => target.id === mapView)?.topics ?? []
+  const shownMapTopics = catalog.filter((channel) => mapTopics.includes(channel.name) && isMapChannel(channel)).map((channel) => channel.name)
+  const posePicking = usePicking(operations, mapView, shownMapTopics, pickTopics)
   const mapEditing = useMapEditing({
     operations,
     state: dataSource.state,
     catalog,
     mapView,
-    shownTopics: targets.find((target) => target.id === mapView)?.topics ?? [],
+    shownTopics: mapTopics,
     initialService: readSaveService(layout).service,
   })
   const selected = useMemo(

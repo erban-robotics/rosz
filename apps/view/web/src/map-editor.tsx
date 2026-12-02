@@ -33,9 +33,9 @@ const TOOLS: [EditTool, label: string, key: string][] = [
   ['brush', '画笔', 'a'],
 ]
 const OPERATIONS: [GridOperation, label: string, key: string][] = [
-  ['erase', '擦掉障碍', 'e'],
-  ['unknown', '设为未知', 'u'],
-  ['wall', '填成墙', 'w'],
+  ['free', '空闲', 'f'],
+  ['wall', '占用', 'w'],
+  ['unknown', '未知', 'u'],
 ]
 const OPERATION_TEXT = Object.fromEntries(OPERATIONS) as Record<GridOperation, string>
 const ORIGINAL_KEY = 'b'

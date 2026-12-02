@@ -266,6 +266,8 @@ export function Scene3dView({
   )
 
   const notes: string[] = []
+  // 还没收到消息的: 多是只在某些时候才发的 (如导航时才有的路径), 不算出错, 只合成一条短提示
+  const waiting: string[] = []
   const skipped = [
     ...sceneTracks.filter((track) => !drawnTracks.includes(track)).map((track) => `${track.label}在坐标系${track.frame}`),
     ...layers
@@ -281,7 +283,7 @@ export function Scene3dView({
     else if (error) notes.push(`${channel.name}出错: ${error.message}`)
     else if (channel.issue || (build && !build.layer && build.issue)) invalid.push(channel.name)
     else if (build?.isWaitingDecoder && !build.layer) notes.push(`${channel.name}等待解码模块`)
-    else if (isLive && !build?.layer) notes.push(`${channel.name}等待数据`)
+    else if (isLive && !build?.layer) waiting.push(channel.name)
   }
   if (invalid.length > 0) notes.push(`${invalid.join(', ')}的内容无法识别, 未画`)
   for (const layer of drawnLayers)
@@ -340,6 +342,11 @@ export function Scene3dView({
             <p role="status" className="text-foreground-tertiary">
               {notes.join('; ')}
             </p>
+          )}
+          {waiting.length > 0 && (
+            <Hint text={`还没收到消息 (没有发布者, 或只在某些时候才发): ${waiting.join(', ')}`}>
+              <span className="text-foreground-tertiary">{waiting.length}个话题还没有消息</span>
+            </Hint>
           )}
         </div>
         <div className="min-h-0 flex-1">
