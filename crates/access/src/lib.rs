@@ -13,6 +13,7 @@ mod caller;
 mod collect;
 mod failure;
 mod graph;
+mod peer;
 mod publish;
 mod request;
 mod service;
@@ -51,6 +52,8 @@ use transport::RawSample;
 
 /// 环境变量: router 地址, `--router` 未给时用
 pub const ROUTER_ENV: &str = "ROSZ_ROUTER";
+/// 环境变量: 只接受连入的 peer 模式所用的网卡, 参数未给时用, 见 [`Session::open_with`]
+pub const PEER_INTERFACE_ENV: &str = "ROSZ_PEER_INTERFACE";
 
 #[derive(Debug, Error)]
 pub enum Error {

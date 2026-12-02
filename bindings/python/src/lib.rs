@@ -58,20 +58,24 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
 
 /// 连 Zenoh router. `router` 未给时取环境变量 `ROSZ_ROUTER`; `msg_dirs` 为追加的 `.msg` / `.srv` / `.action` 目录.
 /// `node_name` 为会话在 ROS 图里的节点名, 不合 ROS 节点名规则时不连接, 抛 ValueError.
+/// `peer_interface` 为只接受连入的 peer 模式所用的网卡, 未给时取环境变量 `ROSZ_PEER_INTERFACE`, 没有或为空为 client.
+/// 网卡用不了或限时内连不上 router 抛 ConnectionError, 不退回 client.
 #[pyfunction]
-#[pyo3(signature = (router=None, domain=None, msg_dirs=None, node_name="rosz"))]
+#[pyo3(signature = (router=None, domain=None, msg_dirs=None, node_name="rosz", peer_interface=None))]
 fn connect(
     py: Python<'_>,
     router: Option<String>,
     domain: Option<u32>,
     msg_dirs: Option<Vec<String>>,
     node_name: &str,
+    peer_interface: Option<String>,
 ) -> PyResult<Session> {
     callback::start_log_thread(py)?;
     let mut registry = Registry::builtin();
     let msg_dirs = msg_dirs.unwrap_or_default();
     message::load_msg_dirs(&msg_dirs, || msg_dirs.iter().try_for_each(|dir| registry.add_dir(dir).map(drop)))?;
-    let open = rosz_access::Session::open_as(node_name, router.as_deref(), domain, registry);
+    let open =
+        rosz_access::Session::open_with(node_name, router.as_deref(), domain, registry, peer_interface.as_deref());
     let session = detach(py, || RUNTIME.block_on(open))?.map_err(|e| to_py_err(py, e))?;
     Ok(Session { inner: session })
 }
@@ -79,8 +83,8 @@ fn connect(
 /// 进程共享的会话; 进程退出时由 [`exit`] 取走并关闭
 static SHARED: Mutex<Option<rosz_access::Session>> = Mutex::new(None);
 
-/// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`, 节点名取 `ROSZ_NODE_NAME`, 未设或为空则为 `rosz`),
-/// 之后都返回同一个, 再改环境变量不起作用. 连不上抛异常, 下次调用重连.
+/// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`, 节点名取 `ROSZ_NODE_NAME`, 未设或为空则为 `rosz`,
+/// `ROSZ_PEER_INTERFACE` 同 [`connect`]), 之后都返回同一个, 再改环境变量不起作用. 连不上抛异常, 下次调用重连.
 /// 使用方不关, 进程退出时自动关. 自定义类型用 `session.add_msg_dirs()` 追加.
 #[pyfunction]
 fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
