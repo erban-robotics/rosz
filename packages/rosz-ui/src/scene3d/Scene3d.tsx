@@ -362,7 +362,10 @@ export function Scene3d({
                 })}
                 {layers.map((layer, layerIndex) => {
                   const index = tracks.length + layerIndex
-                  const content = <SpatialLayer3d key={layer.channel} layer={layer} color={trackColor(index)} />
+                  // 换基座标系时重建: 点云叠着画的旧帧是按旧基座标系换算的
+                  const content = (
+                    <SpatialLayer3d key={`${layer.channel}\n${baseFrame}`} layer={layer} color={trackColor(index)} />
+                  )
                   return isTopView ? (
                     <TopSlab key={layer.channel} slab={topSlab(layer.kind, index)}>
                       {content}

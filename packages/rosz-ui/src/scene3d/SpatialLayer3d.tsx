@@ -4,6 +4,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import * as THREE from 'three'
 import { GridLayer3d } from './GridLayer3d'
 import { placeObject, type Placer, TopViewContext, usePlacement } from './placement'
+import { colorByHeight, heightRange, POINT_CLOUD_DECAY_SECONDS } from './point-cloud-style'
 import {
   indexAtOrBefore,
   type PointsFrame,
@@ -22,11 +23,11 @@ const POSE_AXIS_LENGTH_METERS = 0.06
 const MINIMUM_AXIS_PIXELS = 24
 // 坐标系到其父坐标系的连线
 const LINK_COLOR = 0x8a8a8a
-// 点的屏幕尺寸 (像素), 不随远近缩放; 3D关键点画得大些
+// 点的屏幕尺寸 (像素), 不随远近缩放 (仿RViz的Flat Squares, 画成方块); 3D关键点画得大些
 const POINT_SIZE_PIXELS = 3
 const KEYPOINT_SIZE_PIXELS = 8
 
-function sameList(first: string[], second: string[]) {
+function sameList<Item>(first: Item[], second: Item[]) {
   return first.length === second.length && first.every((item, index) => item === second[index])
 }
 
@@ -161,8 +162,8 @@ function PoseLayer3d({ layer }: { layer: ScenePoseLayer }) {
   )
 }
 
-// 点云与3D关键点: 该时刻的一帧点, 换帧时换几何的数据 (直接用换算好的Float32Array, 不复制)
-function PointsLayer3d({ layer, color }: { layer: ScenePointsLayer; color: string }) {
+// 3D关键点: 该时刻的一帧点, 换帧时换几何的数据 (直接用换算好的Float32Array, 不复制)
+function KeypointsLayer3d({ layer, color }: { layer: ScenePointsLayer; color: string }) {
   const pointsRef = useRef<THREE.Points>(null)
   const shownRef = useRef<PointsFrame | null>(null)
   const place = useCallback<Placer>(
@@ -193,11 +194,74 @@ function PointsLayer3d({ layer, color }: { layer: ScenePointsLayer; color: strin
   return (
     <points ref={pointsRef} matrixAutoUpdate={false} frustumCulled={false}>
       <bufferGeometry />
-      <pointsMaterial
-        color={color}
-        size={layer.kind === 'keypoints_3d' ? KEYPOINT_SIZE_PIXELS : POINT_SIZE_PIXELS}
-        sizeAttenuation={false}
-      />
+      <pointsMaterial color={color} size={KEYPOINT_SIZE_PIXELS} sizeAttenuation={false} />
+    </points>
+  )
+}
+
+// 一帧点云换到基座标系后的点位置 (按帧首次画出时的TF换算, 之后TF再变也不动, 叠着画的旧帧留在当时的位置)
+type PlacedCloud = { positions: Float32Array; colors: Float32Array | null }
+
+function placeCloud({ positions, colors }: PointsFrame, matrix: THREE.Matrix4): PlacedCloud {
+  const placed = new Float32Array(positions)
+  new THREE.BufferAttribute(placed, 3).applyMatrix4(matrix)
+  return { positions: placed, colors }
+}
+
+/**
+ * 点云: 叠画最近`POINT_CLOUD_DECAY_SECONDS`内的帧 (仿RViz的Decay Time), 各帧按首次画出时的TF换到基座标系, 合成一份几何.
+ * 点自带颜色的用其颜色, 没带的按在基座标系的高度用turbo上色, 范围取所叠点高度的分位数. 点为固定像素的方块.
+ * 所叠的帧变了才重建几何
+ */
+function PointCloudLayer3d({ layer }: { layer: ScenePointsLayer }) {
+  const pointsRef = useRef<THREE.Points>(null)
+  const placedRef = useRef(new WeakMap<PointsFrame, PlacedCloud>())
+  const shownRef = useRef<PlacedCloud[]>([])
+  const place = useCallback<Placer>(
+    (time, frames) => {
+      const object = pointsRef.current
+      if (!object) return
+      const shown: PlacedCloud[] = []
+      for (let index = indexAtOrBefore(layer.samples, time); index >= 0; index -= 1) {
+        const { time: sampleTime, points } = layer.samples[index]
+        if (sampleTime < time - POINT_CLOUD_DECAY_SECONDS) break
+        let placed = placedRef.current.get(points)
+        if (!placed) {
+          const matrix = frames.matrixOf(points.frame)
+          if (!matrix) continue
+          placed = placeCloud(points, matrix)
+          placedRef.current.set(points, placed)
+        }
+        shown.push(placed)
+      }
+      object.visible = shown.length > 0
+      if (sameList(shownRef.current, shown)) return
+      shownRef.current = shown
+      const positions = new Float32Array(shown.reduce((sum, cloud) => sum + cloud.positions.length, 0))
+      let offset = 0
+      for (const cloud of shown) {
+        positions.set(cloud.positions, offset)
+        offset += cloud.positions.length
+      }
+      const range = heightRange(shown.flatMap((cloud) => (cloud.colors ? [] : [cloud.positions])))
+      const colors = new Float32Array(positions.length)
+      offset = 0
+      for (const cloud of shown) {
+        colors.set(cloud.colors ?? colorByHeight(cloud.positions, range!), offset)
+        offset += cloud.positions.length
+      }
+      const geometry = new THREE.BufferGeometry()
+      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3))
+      geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+      replaceGeometry(object, geometry)
+    },
+    [layer],
+  )
+  usePlacement(place)
+  return (
+    <points ref={pointsRef} frustumCulled={false}>
+      <bufferGeometry />
+      <pointsMaterial vertexColors size={POINT_SIZE_PIXELS} sizeAttenuation={false} />
     </points>
   )
 }
@@ -212,5 +276,6 @@ export function SpatialLayer3d({ layer, color }: { layer: SceneLayer; color: str
   if (layer.kind === 'pose') return <PoseLayer3d layer={layer} />
   if (layer.kind === 'grid') return <GridLayer3d layer={layer} />
   if (layer.kind === 'shapes') return <ShapesLayer3d layer={layer} color={color} />
-  return <PointsLayer3d layer={layer} color={color} />
+  if (layer.kind === 'point_cloud') return <PointCloudLayer3d layer={layer} />
+  return <KeypointsLayer3d layer={layer} color={color} />
 }

@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import type { ChannelInfo, Sample } from '../data-source/types'
-import { buildSceneLayer, type SceneTransformLayer } from './scene-layers'
+import { buildSceneLayer, type ScenePointsLayer, type SceneTransformLayer } from './scene-layers'
 import type { TransformEdge } from './spatial-layers'
 
 const IDENTITY: [number, number, number, number] = [0, 0, 0, 1]
@@ -32,4 +32,11 @@ test('latestOnly时坐标变换只留各子坐标系最新的一条, 不随保�
 test('不给latestOnly时保留全部样本 (回放按播放头取当时的变换)', () => {
   const { layer } = buildSceneLayer(TF, samples, { axis: 'receive', zero: 0n, rosz: null })
   expect((layer as SceneTransformLayer).samples.map(({ time }) => time)).toEqual([1, 2, 3])
+})
+
+test('latestOnly时点云留最近POINT_CLOUD_DECAY_SECONDS内的帧 (场景叠着画)', () => {
+  const cloud: ChannelInfo = { id: '/cloud', kind: 'spatial', name: '/cloud', type: 'point_cloud', properties: { frame: 'lidar' } }
+  const frames = [0, 1, 2, 2.5].map((time) => ({ receiveTime: BigInt(time * 10), payload: { time, points: [[0, 0, time]] } }))
+  const { layer } = buildSceneLayer(cloud, frames, { axis: 'receive', zero: 0n, rosz: null, latestOnly: true })
+  expect((layer as ScenePointsLayer).samples.map(({ time }) => time)).toEqual([1, 2, 2.5])
 })

@@ -25,6 +25,7 @@ import {
   POSE_STAMPED,
   POSE_WITH_COVARIANCE_STAMPED,
 } from './ros-shapes'
+import { POINT_CLOUD_DECAY_SECONDS } from './point-cloud-style'
 import { frameName, fromPointCloud2, fromTfMessage, rosSpatialKind } from './ros-spatial'
 import type { ShapesSample } from './shapes'
 import {
@@ -166,7 +167,8 @@ function latestPerChild(converted: { time: number; content: Content }[]) {
 /**
  * 一个空间通道的样本 -> 场景图层. `rosz`为已加载的解码模块, 没加载完时CDR样本先跳过 (`isWaitingDecoder`为true).
  * 解不了或形状不对的样本跳过, 原因记入`issue`. 没有可画的样本时`layer`为null.
- * `latestOnly` (实时用, 播放头总在最新处): 坐标变换只留各子坐标系最新的一条, 其余种类只留最新一条, 图层的大小不随保留的样本数涨
+ * `latestOnly` (实时用, 播放头总在最新处): 坐标变换只留各子坐标系最新的一条, 点云留最近`POINT_CLOUD_DECAY_SECONDS`内的 (场景叠着画),
+ * 其余种类只留最新一条, 图层的大小不随保留的样本数涨
  */
 export function buildSceneLayer(
   channel: ChannelInfo,
@@ -210,11 +212,11 @@ export function buildSceneLayer(
     converted.push({ time, content: cached.content })
   }
   if (latestOnly && converted.length > 1) {
+    const latest = converted.reduce((first, second) => (second.time >= first.time ? second : first))
     if (kind === 'transform') converted = latestPerChild(converted)
-    else {
-      const latest = converted.reduce((first, second) => (second.time >= first.time ? second : first))
-      converted = [latest]
-    }
+    else if (kind === 'point_cloud')
+      converted = converted.filter(({ time }) => time >= latest.time - POINT_CLOUD_DECAY_SECONDS)
+    else converted = [latest]
   }
   converted.sort((first, second) => first.time - second.time)
   if (converted.length === 0) return { layer: null, issue, isWaitingDecoder }
