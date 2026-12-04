@@ -6,6 +6,7 @@ import type { ChannelInfo, MessagePayload, Sample } from '../data-source/types'
 import { useClockSelector } from '../playback/use-playback'
 import { useViewComposition } from '../views/view-context'
 import { type DecodedMessage, loadRosz, loadedRosz } from './rosz'
+import { type StatusLevel, type StatusRow, statusRows } from './status-rows'
 
 // 数组只列前几项: 大数组 (点云, 图像字节) 全列既看不清也拖慢渲染
 const ARRAY_PREVIEW_ITEMS = 8
@@ -13,11 +14,24 @@ const ARRAY_PREVIEW_ITEMS = 8
 const PREFETCH_NANOSECONDS = 2_000_000_000n
 // 默认展开的层数: 顶层字段直接可见, 更深的嵌套消息点开再看
 const EXPANDED_DEPTH = 1
+// 状态视图里 "多久没更新" 的刷新周期 (毫秒)
+const AGE_REFRESH_MS = 1000
+const NANOSECONDS_PER_SECOND = 1_000_000_000n
+
+const LEVEL_STYLES: Record<StatusLevel, { label: string; className: string }> = {
+  ok: { label: '正常', className: 'text-status-normal' },
+  warn: { label: '警告', className: 'text-status-warning' },
+  error: { label: '错误', className: 'text-status-danger' },
+  stale: { label: '过时', className: 'text-foreground-tertiary' },
+}
+
+/** 消息树逐字段展开; 状态 (`status`) 把DiagnosticStatus/DiagnosticArray每条状态写成一行, 其他类型仍是消息树 */
+export type MessageVariant = 'tree' | 'status'
 
 // 一路当前显示的内容: 还没有样本, 解码结果, 或解码失败的原因
 type Shown =
   | { kind: 'none'; text: string }
-  | { kind: 'decoded'; tree: Record<string, unknown> }
+  | { kind: 'decoded'; tree: Record<string, unknown>; receiveTime: bigint }
   | { kind: 'failed'; reason: string }
 
 function isTypedArray(value: unknown): value is ArrayLike<number | bigint> {
@@ -100,10 +114,10 @@ function FieldNode({ label, value, depth }: { label: ReactNode; value: unknown; 
   return <LeafRow label={label} value={formatScalar(value)} />
 }
 
-function decode(rosz: NonNullable<ReturnType<typeof loadedRosz>>, type: string, payload: MessagePayload): Shown {
+function decode(rosz: NonNullable<ReturnType<typeof loadedRosz>>, type: string, sample: Sample): Shown {
   try {
-    const { tree } = rosz.decoder.decode(type, payload.data) as DecodedMessage
-    return { kind: 'decoded', tree }
+    const { tree } = rosz.decoder.decode(type, (sample.payload as MessagePayload).data) as DecodedMessage
+    return { kind: 'decoded', tree, receiveTime: sample.receiveTime }
   } catch (reason) {
     return { kind: 'failed', reason: reason instanceof Error ? reason.message : String(reason) }
   }
@@ -149,7 +163,7 @@ function useDecodedAt(channel: ChannelInfo, time: () => bigint, placeholder: () 
       if (sample === decodedSample) return
       decodedSample = sample
       if (!type) setShown({ kind: 'failed', reason: '通道没有消息类型' })
-      else setShown(decode(rosz, type, sample.payload as MessagePayload))
+      else setShown(decode(rosz, type, sample))
     }
     function schedule() {
       if (isDisposed || frame !== null) return
@@ -177,12 +191,51 @@ function ChannelHeader({ channel }: { channel: ChannelInfo }) {
   )
 }
 
-function MessageChannel({ channel, time, placeholder }: { channel: ChannelInfo; time: () => bigint; placeholder: () => string }) {
+// 距收到这一路最新一条过了多久 (实时以页面最新收到的数据为准), 每秒刷新: 发布方停了时能看出来
+function MessageAge({ receiveTime, time }: { receiveTime: bigint; time: () => bigint }) {
+  const [, setTick] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => setTick((tick) => tick + 1), AGE_REFRESH_MS)
+    return () => clearInterval(timer)
+  }, [])
+  const ageSeconds = Number((time() - receiveTime) / NANOSECONDS_PER_SECOND)
+  return <span className="shrink-0 text-foreground-tertiary">{ageSeconds > 0 ? `${ageSeconds} s 前` : '刚刚'}</span>
+}
+
+function StatusLines({ rows, receiveTime, time }: { rows: StatusRow[]; receiveTime: bigint; time: () => bigint }) {
+  return (
+    <ul className="flex flex-col gap-0.5">
+      {rows.map((row, index) => (
+        <li key={index} className="flex items-baseline gap-2">
+          <span className={`shrink-0 font-medium ${LEVEL_STYLES[row.level].className}`}>{LEVEL_STYLES[row.level].label}</span>
+          {row.name && <span className="shrink-0 text-foreground-secondary">{row.name}</span>}
+          <span className="min-w-0 flex-1 break-all text-foreground">{row.message || '(空)'}</span>
+          {index === 0 && <MessageAge receiveTime={receiveTime} time={time} />}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function MessageChannel({
+  channel,
+  time,
+  placeholder,
+  variant,
+}: {
+  channel: ChannelInfo
+  time: () => bigint
+  placeholder: () => string
+  variant: MessageVariant
+}) {
   const shown = useDecodedAt(channel, time, placeholder)
+  const rows = variant === 'status' && shown.kind === 'decoded' && channel.type ? statusRows(channel.type, shown.tree) : null
   return (
     <section aria-label={channel.name} className="flex flex-col gap-1 rounded-md bg-surface-2 p-2">
       <ChannelHeader channel={channel} />
-      {shown.kind === 'decoded' ? (
+      {rows && shown.kind === 'decoded' ? (
+        <StatusLines rows={rows} receiveTime={shown.receiveTime} time={time} />
+      ) : shown.kind === 'decoded' ? (
         <ul className="font-mono">
           {Object.entries(shown.tree).map(([name, value]) => (
             <FieldNode key={name} label={name} value={value} depth={0} />
@@ -211,7 +264,7 @@ function UndecodableChannel({ channel }: { channel: ChannelInfo }) {
  * 结构化消息视图: 各路显示不晚于播放头的最近一条 (实时为已收到的最新一条), 渲染时按通道`type`用rosz WASM解码成可折叠的树.
  * 需求窗口: 离线为播放头处 (随所显示消息与播放与否更新, 同图像视图), 实时只说明要看哪些通道; 解不了的通道不进窗口.
  */
-export function MessageView({ channels }: { channels: ChannelInfo[] }) {
+export function MessageView({ channels, variant = 'tree' }: { channels: ChannelInfo[]; variant?: MessageVariant }) {
   const { playback } = useViewComposition()
   const { state, zero } = useDataSource()
   const isLive = state.mode() === 'live'
@@ -257,7 +310,7 @@ export function MessageView({ channels }: { channels: ChannelInfo[] }) {
         channel.undecodable ? (
           <UndecodableChannel key={channel.id} channel={channel} />
         ) : (
-          <MessageChannel key={channel.id} channel={channel} time={time} placeholder={placeholderOf(channel.id)} />
+          <MessageChannel key={channel.id} channel={channel} time={time} placeholder={placeholderOf(channel.id)} variant={variant} />
         ),
       )}
     </div>

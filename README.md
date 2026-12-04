@@ -192,7 +192,7 @@ rosz view --no-open --listen 192.168.1.10 --port 7450 --layout layout.json   # �
 }
 ```
 
-`panels` 为面板区的布局描述 (schema 见 `packages/rosz-ui/src/views/catalog.ts`), 点话题树会把话题加进 id 为 `image` (图像) 与 `message` (消息树) 的视图. 3D 与地图视图都是 `scene3d` 类型, `"projection": "top"` 的是地图, id 用 `scene3d` 与 `map` (关掉后由话题行尾的按钮按这两个 id 重新打开; 没给的用内置默认). 图层用 `{"kind": "drawable", "name": "/话题"}` 按名选, `{"kind": "transform"}` 为全部 TF, `{"kind": "map"}` 为全部地图相关的; 都不给 `name` 的 `drawable` 为一切能画的. `frame` 配 `"frameFallback": true` 时为优先的基座标系, 它出现前自动选, 不配则只用它. `rotation` 为转正角度. 布局树没引用的视图先不打开.
+`panels` 为面板区的布局描述 (schema 见 `packages/rosz-ui/src/views/catalog.ts`), 点话题树会把话题加进 id 为 `image` (图像) 与 `message` (消息树) 的视图. 3D 与地图视图都是 `scene3d` 类型, `"projection": "top"` 的是地图, id 用 `scene3d` 与 `map` (关掉后由话题行尾的按钮按这两个 id 重新打开; 没给的用内置默认). `"type": "status"` 的状态视图与消息树取同样的话题 (`{"kind": "message", "name": "/话题"}`), `diagnostic_msgs/DiagnosticStatus` 与 `DiagnosticArray` 的每条状态写成一行: 等级 (正常, 警告, 错误, 过时, 按 `level` 着色), 名字, `message`, 以及距页面最新收到的数据过了几秒 (每秒刷新, 发布方停了能看出来); 其他类型仍显示为消息树. 图层用 `{"kind": "drawable", "name": "/话题"}` 按名选, `{"kind": "transform"}` 为全部 TF, `{"kind": "map"}` 为全部地图相关的; 都不给 `name` 的 `drawable` 为一切能画的. `frame` 配 `"frameFallback": true` 时为优先的基座标系, 它出现前自动选, 不配则只用它. `rotation` 为转正角度. 布局树没引用的视图先不打开.
 
 
 早期格式 (没发版过) 的顶层 `scene3d` 仍可用: `{"topics": ["/map", "/tf"], "frame": "map", "share": 0.8}`, `topics` 必填, `share` 为那一栏的宽度比例 (默认 0.4). 它换成右侧一栏的 3D 视图, `panels` 里没有 id 为 `map` 的视图时后面另叠默认的地图 (id `scene3d` 已被占用时 3D 另取一个). 两处都没有 3D 或地图视图的文件, 也照旧在右侧加一栏 (不要的给 `"scene3d": {"topics": []}`). 旧浏览器里存的排布与选过的 3D 话题, 打开时同样换成右侧一栏; 旧的存储键不删.

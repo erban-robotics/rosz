@@ -216,6 +216,9 @@ export function ViewPanel({ viewId }: { viewId: string }) {
     case 'message':
       content = <MessageView channels={channels} />
       break
+    case 'status':
+      content = <MessageView channels={channels} variant="status" />
+      break
   }
   return (
     <section aria-label={viewTitle(view)} className="absolute inset-0 flex min-h-0 flex-col gap-1 bg-surface-1 p-1">
