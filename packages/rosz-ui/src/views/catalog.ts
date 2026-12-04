@@ -115,12 +115,25 @@ export const MessageViewSchema = z
   .strict()
   .describe('消息树')
 
+export const StatusViewSchema = z
+  .object({
+    type: z.literal('status'),
+    ...viewCommon,
+    layers: z
+      .array(layerBinding(['message']))
+      .min(1)
+      .describe('状态: 与消息树取同样的消息, `diagnostic_msgs/DiagnosticStatus`与`DiagnosticArray`每条状态写成一行 (等级, 名字, 一句话, 多久没更新), 其他类型显示为消息树'),
+  })
+  .strict()
+  .describe('状态')
+
 export const ViewSchema = z.discriminatedUnion('type', [
   Scene3dViewSchema,
   ImageViewSchema,
   SeriesViewSchema,
   EventsViewSchema,
   MessageViewSchema,
+  StatusViewSchema,
 ])
 
 export type ViewSpec = z.infer<typeof ViewSchema>
@@ -153,6 +166,7 @@ export const VIEW_TYPE_LABELS: Record<ViewType, string> = {
   series: '序列泳道',
   events: '事件轨道',
   message: '消息树',
+  status: '状态',
 }
 
 // 各视图类型可叠的图层种类, 与schema里的`kind`枚举一致
@@ -162,6 +176,7 @@ export const VIEW_LAYER_KINDS: Record<ViewType, readonly LayerBinding['kind'][]>
   series: ['series'],
   events: ['events'],
   message: ['message'],
+  status: ['message'],
 }
 
 const nodeSize = z.number().positive().optional().describe('在上层分割里所占的相对份额, 缺省为1')

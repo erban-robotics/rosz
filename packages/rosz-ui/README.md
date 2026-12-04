@@ -3,7 +3,7 @@
 rosz 的共享可视化 UI 包: 数据源状态, 播放时钟与回放 / 实时查看面板, 供 ADP, erban-caring webapp 与 rosz 查看器共用. 从 ADP 回放 (`frontend/src/replay`, `views`) 抽取, ADP 牵头开发. 原为单独仓库 erban-robotics/rosz-ui (发到 0.3.0), 自 0.4.0 起并入 rosz 仓库 `packages/rosz-ui`, 版本号与 rosz 统一, 随 rosz 一同发版.
 
 - 接缝在包内的前端状态: 适配器 (ADP, webapp, 查看器) 写通道目录与样本, 订阅状态发出的需求窗口; 面板只读状态与播放时钟. 状态, 时钟为纯 TS 对象, React 侧只有 Provider, 钩子与面板
-- 首批组件: 视图组装 (可拖拽的布局系统) 与播放控件, 图像面板 (彩色, 视频, 深度伪彩色, 2D 叠加), 序列泳道 (uplot), 事件轨, 3D 场景, 消息树, 通道列表
+- 首批组件: 视图组装 (可拖拽的布局系统) 与播放控件, 图像面板 (彩色, 视频, 深度伪彩色, 2D 叠加), 序列泳道 (uplot), 事件轨, 3D 场景, 消息树, 状态 (DiagnosticStatus 一行一条), 通道列表
 - 解码在渲染时做: JPEG / PNG 由浏览器解 (支持 WebCodecs `ImageDecoder` 时用它, 否则 `createImageBitmap`), 深度 (`16UC1; zstd`, `16UC1; compressedDepth`) 与 CDR 用 rosz 核心库 WASM (`@erban-robotics/rosz-wasm`), 深度经 WebGL2 R16UI 纹理上 turbo 伪彩色 (固定量程 200-2000 mm, 逐帧归一化会闪烁), 悬停读毫米值. 未显示的面板不解码
 
 ## 安装
