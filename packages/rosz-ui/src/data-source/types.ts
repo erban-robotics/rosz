@@ -61,7 +61,7 @@ export type ChannelInfo = {
   // 显示名: 实时为话题名, ADP为图层名 (图像流名, 列组名)
   name: string
   // 数据类型: 实时为ROS类型名 (如`sensor_msgs/msg/CompressedImage`); 叠加与空间为细分种类 (`segmentation` `keypoints_2d`
-  // `transform` `pose` `point_cloud` `keypoints_3d`), 空间也可为ROS类型 (`tf2_msgs/msg/TFMessage` `sensor_msgs/msg/PointCloud2`,
+  // `transform` `pose` `point_cloud` `keypoints_3d`), 空间也可为ROS类型 (`tf2_msgs/msg/TFMessage` `sensor_msgs/msg/PointCloud2` `sensor_msgs/msg/LaserScan`,
   // 样本为原始CDR); 事件为`quality` (质检结果) 或`task` (任务阶段)
   type?: string | null
   // 角色 (如`end_effector_position` `camera` `depth`), 布局绑定按它选

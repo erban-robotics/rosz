@@ -98,7 +98,7 @@ export {
   type TransformEdge,
   type TransformsSample,
 } from './scene3d/spatial-layers'
-export { POINT_CLOUD2, rosSpatialKind, TF_MESSAGE } from './scene3d/ros-spatial'
+export { LASER_SCAN, POINT_CLOUD2, rosSpatialKind, TF_MESSAGE } from './scene3d/ros-spatial'
 export {
   MARKER_ARRAY,
   OCCUPANCY_GRID,

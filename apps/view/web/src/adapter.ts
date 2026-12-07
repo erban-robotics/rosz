@@ -1,7 +1,7 @@
 /**
  * 查看器适配器: 经 WebSocket (`foxglove.websocket.v1` 子集, 见 apps/view/src/protocol.rs) 接后端, 写 rosz-ui 的实时状态.
  * - 通道目录: 后端 `advertise` / `unadvertise` -> `upsertChannels` / `removeChannels`. `CompressedImage` 与 `Image` 为图像通道,
- *   `TFMessage` `PointCloud2` `OccupancyGrid` `MarkerArray` 为空间通道 (rosz-ui 的 3D 场景画, `type` 为 ROS 类型, 除 TF 外标
+ *   `TFMessage` `PointCloud2` `LaserScan` `OccupancyGrid` `MarkerArray` 为空间通道 (rosz-ui 的 3D 场景画, `type` 为 ROS 类型, 除 TF 外标
  *   `keepLatest` 只留最新一条), 其余为结构化消息 (其中路径, 多边形, 位姿 3D 场景也能画). 图像的角色 (相机 / 深度) 等首帧按 format 定
  * - 订阅: 跟着状态的需求窗口走, 窗口里出现的通道才订阅, 不再出现即退订; 解不了的不订阅
  * - 样本: 接收时刻取数据帧里后端 PC 时钟的接收时间 (不用浏览器时钟), 采样时刻由 rosz-wasm 解 Header; 图像换成面板吃的

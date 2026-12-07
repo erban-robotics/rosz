@@ -23,7 +23,7 @@ export function hiddenTabBehaviorFor(type: ViewType | undefined): HiddenTabBehav
   return type === 'scene3d' || type === 'image' ? 'keep-mounted' : 'unmount'
 }
 
-// 通道的绑定种类: 由通道种类得出, 叠加与空间再按`type`细分 (同ADP图层种类; 空间也认ROS类型`TFMessage` `PointCloud2`); 认不出的细分为`other`
+// 通道的绑定种类: 由通道种类得出, 叠加与空间再按`type`细分 (同ADP图层种类; 空间也认ROS类型`TFMessage` `PointCloud2` `LaserScan`); 认不出的细分为`other`
 export function bindingKindOf(channel: ChannelInfo): LayerBinding['kind'] {
   switch (channel.kind) {
     case 'image':

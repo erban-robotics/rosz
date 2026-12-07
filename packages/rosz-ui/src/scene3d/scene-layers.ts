@@ -2,7 +2,7 @@
  * 空间通道 (目录项 + 状态里的样本) -> 3D场景画的图层. 样本内容可为:
  * - 坐标变换: `PoseSample` (单个变换, 父子坐标系取目录的`frame` `childFrame`), `TransformsSample` (一条多个), `TFMessage`的CDR
  * - 位姿: `PoseSample` (坐标系取目录的`frame`)
- * - 点云: `PointCloudSample` (点为三元组数组), `PackedPointCloudSample` (Float32Array), `PointCloud2`的CDR; 坐标系取样本自带的,
+ * - 点云: `PointCloudSample` (点为三元组数组), `PackedPointCloudSample` (Float32Array), `PointCloud2` `LaserScan`的CDR; 坐标系取样本自带的,
  *   没有取目录的`frame`
  * - 3D关键点: `Keypoints3dSample`
  * - 栅格: `GridSample`, `OccupancyGrid`的CDR (增量由适配器先用`createGridMerger`合并)
@@ -26,7 +26,7 @@ import {
   POSE_WITH_COVARIANCE_STAMPED,
 } from './ros-shapes'
 import { POINT_CLOUD_DECAY_SECONDS } from './point-cloud-style'
-import { frameName, fromPointCloud2, fromTfMessage, rosSpatialKind } from './ros-spatial'
+import { frameName, fromLaserScan, fromPointCloud2, fromTfMessage, LASER_SCAN, rosSpatialKind } from './ros-spatial'
 import type { ShapesSample } from './shapes'
 import {
   isSpatialKind,
@@ -58,7 +58,7 @@ export type SceneShapesLayer = LayerBase & { kind: 'shapes'; samples: { time: nu
 /** 场景画的一个图层, 样本按时刻升序 */
 export type SceneLayer = SceneTransformLayer | ScenePoseLayer | ScenePointsLayer | SceneGridLayer | SceneShapesLayer
 
-/** 通道的空间种类: 目录`type`为空间种类或能画的ROS类型 (`TFMessage` `PointCloud2`); 不是空间通道为null */
+/** 通道的空间种类: 目录`type`为空间种类或能画的ROS类型 (`TFMessage` `PointCloud2` `LaserScan`); 不是空间通道为null */
 export function spatialKindOf(channel: ChannelInfo): SpatialKind | null {
   if (channel.kind !== 'spatial') return null
   return isSpatialKind(channel.type) ? channel.type : rosSpatialKind(channel.type)
@@ -119,6 +119,7 @@ function convert(kind: SceneLayer['kind'], channel: ChannelInfo, payload: Record
     if (kind === 'transform') return { transforms: fromTfMessage(tree) }
     if (kind === 'grid') return { grid: fromOccupancyGrid(tree) }
     if (kind === 'shapes') return { shapes: fromRosShapes(channel.type ?? '', tree) }
+    if (channel.type === LASER_SCAN) return { points: fromLaserScan(tree) }
     const cloud = fromPointCloud2(tree)
     return 'issue' in cloud ? cloud : { points: cloud }
   }
