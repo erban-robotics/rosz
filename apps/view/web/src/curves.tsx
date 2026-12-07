@@ -7,7 +7,7 @@ import { type ChannelInfo, type DataSource, secondsAt, WHOLE_TIMELINE } from '@e
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
-import { toggleCurveField, useChosenCurves } from './curves-store'
+import { toggleCurveField, toggleCurveGroup, useChosenCurves } from './curves-store'
 import { fieldsOf } from './fields'
 
 const WINDOW_SECONDS = 10
@@ -120,43 +120,76 @@ function Chart({ dataSource, channel, fields }: { dataSource: DataSource; channe
   return <div ref={containerRef} className="rosz-view-chart min-w-0" />
 }
 
+// 字段的组: 路径第一段 (`position[joint0]` 归 `position`, `pose.position.x` 归 `pose`)
+function groupOf(field: string) {
+  return field.split(/[.[]/, 1)[0]
+}
+
+function groupFields(names: string[]) {
+  const groups = new Map<string, string[]>()
+  for (const name of names) groups.set(groupOf(name), [...(groups.get(groupOf(name)) ?? []), name])
+  return [...groups]
+}
+
+function FieldButton({ label, isChosen, onClick }: { label: string; isChosen: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={isChosen}
+      className={`press rounded-sm border px-1.5 font-mono ${isChosen ? 'border-line-strong text-foreground' : 'border-transparent text-foreground-tertiary hover:text-foreground-secondary'}`}
+      onClick={onClick}
+    >
+      {label}
+    </button>
+  )
+}
+
 function TopicCurves({
   dataSource,
   channel,
   chosen,
-  onToggle,
 }: {
   dataSource: DataSource
   channel: ChannelInfo
   chosen: string[]
-  onToggle: (field: string) => void
 }) {
   const names = useFieldNames(dataSource, channel)
   // 记下的字段这次的消息里没有 (如数组变短) 时先不画, 记忆保留
   const shown = useMemo(() => chosen.filter((field) => names.includes(field)), [chosen, names])
+  const groups = useMemo(() => groupFields(names), [names])
   return (
     <section aria-label={`${channel.name} 的曲线`} className="flex flex-col gap-1 rounded-md bg-surface-2 p-2">
-      <div className="flex items-baseline gap-2">
-        <span className="font-mono text-foreground">{channel.name}</span>
-        <span className="text-foreground-tertiary">{names.length === 0 ? '等待数据 (或没有数值字段)' : '点字段画曲线'}</span>
-      </div>
-      <ul aria-label="数值字段" className="flex max-h-20 flex-wrap gap-1 overflow-auto">
-        {names.map((name) => {
-          const isChosen = chosen.includes(name)
-          return (
-            <li key={name}>
-              <button
-                type="button"
-                aria-pressed={isChosen}
-                className={`rounded-sm border px-1.5 font-mono ${isChosen ? 'border-line-strong text-foreground' : 'border-transparent text-foreground-tertiary hover:text-foreground-secondary'}`}
-                onClick={() => onToggle(name)}
-              >
-                {name}
-              </button>
+      <span className="font-mono text-foreground">{channel.name}</span>
+      {names.length === 0 ? (
+        <span className="text-foreground-tertiary">没有数值字段</span>
+      ) : (
+        <ul aria-label="数值字段" className="flex max-h-24 flex-col gap-0.5 overflow-auto">
+          {groups.map(([group, fields]) => (
+            <li key={group} className="flex flex-wrap items-baseline gap-1">
+              {fields.length > 1 ? (
+                <>
+                  {/* 组名点一下整组加或去 */}
+                  <FieldButton
+                    label={group}
+                    isChosen={fields.every((field) => chosen.includes(field))}
+                    onClick={() => toggleCurveGroup(channel.id, fields)}
+                  />
+                  {fields.map((field) => (
+                    <FieldButton
+                      key={field}
+                      label={field.slice(group.length)}
+                      isChosen={chosen.includes(field)}
+                      onClick={() => toggleCurveField(channel.id, field)}
+                    />
+                  ))}
+                </>
+              ) : (
+                <FieldButton label={fields[0]} isChosen={chosen.includes(fields[0])} onClick={() => toggleCurveField(channel.id, fields[0])} />
+              )}
             </li>
-          )
-        })}
-      </ul>
+          ))}
+        </ul>
+      )}
       {shown.length > 0 && <Chart dataSource={dataSource} channel={channel} fields={shown} />}
     </section>
   )
@@ -183,7 +216,6 @@ export function Curves({ dataSource, channels }: { dataSource: DataSource; chann
           dataSource={dataSource}
           channel={channel}
           chosen={chosen[channel.id] ?? []}
-          onToggle={(field) => toggleCurveField(channel.id, field)}
         />
       ))}
     </div>

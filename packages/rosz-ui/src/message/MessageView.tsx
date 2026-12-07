@@ -6,7 +6,7 @@ import type { ChannelInfo, MessagePayload, Sample } from '../data-source/types'
 import { useClockSelector } from '../playback/use-playback'
 import { useViewComposition } from '../views/view-context'
 import { type DecodedMessage, loadRosz, loadedRosz } from './rosz'
-import { type StatusLevel, type StatusRow, statusRows } from './status-rows'
+import { isStatusType, type StatusLevel, type StatusRow, statusRows } from './status-rows'
 
 // 数组只列前几项: 大数组 (点云, 图像字节) 全列既看不清也拖慢渲染
 const ARRAY_PREVIEW_ITEMS = 8
@@ -42,9 +42,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) && !isTypedArray(value)
 }
 
-// 叶子值的文字: BigInt与数字一样直接写出, 字符串原样 (不加引号, 空串标出来免得像没值)
-function formatScalar(value: unknown) {
+// 小数的有效位: 去掉二进制浮点的尾巴 (0.30000000000000004 写作 0.3), float64 的实际精度也用不到更多
+const SIGNIFICANT_DIGITS = 10
+
+// 叶子值的文字: BigInt与整数直接写出, 小数按有效位, 字符串原样 (不加引号, 空串标出来免得像没值)
+export function formatScalar(value: unknown) {
   if (typeof value === 'string') return value === '' ? '(空)' : value
+  if (typeof value === 'number' && Number.isFinite(value) && !Number.isInteger(value))
+    return String(Number(value.toPrecision(SIGNIFICANT_DIGITS)))
   return String(value)
 }
 
@@ -182,11 +187,12 @@ function useDecodedAt(channel: ChannelInfo, time: () => bigint, placeholder: () 
   return shown
 }
 
-function ChannelHeader({ channel }: { channel: ChannelInfo }) {
+function ChannelHeader({ channel, children }: { channel: ChannelInfo; children?: ReactNode }) {
   return (
     <div className="flex items-baseline gap-2">
       <span className="font-mono text-foreground">{channel.name}</span>
-      {channel.type && <span className="truncate font-mono text-foreground-tertiary">{channel.type}</span>}
+      {channel.type && <span className="min-w-0 truncate font-mono text-foreground-tertiary">{channel.type}</span>}
+      {children}
     </div>
   )
 }
@@ -206,14 +212,51 @@ function StatusLines({ rows, receiveTime, time }: { rows: StatusRow[]; receiveTi
   return (
     <ul className="flex flex-col gap-0.5">
       {rows.map((row, index) => (
-        <li key={index} className="flex items-baseline gap-2">
-          <span className={`shrink-0 font-medium ${LEVEL_STYLES[row.level].className}`}>{LEVEL_STYLES[row.level].label}</span>
-          {row.name && <span className="shrink-0 text-foreground-secondary">{row.name}</span>}
-          <span className="min-w-0 flex-1 break-all text-foreground">{row.message || '(空)'}</span>
-          {index === 0 && <MessageAge receiveTime={receiveTime} time={time} />}
-        </li>
+        <StatusLine key={index} row={row} age={index === 0 && <MessageAge receiveTime={receiveTime} time={time} />} />
       ))}
     </ul>
+  )
+}
+
+// 一条状态: 等级, 名字, 一句话; 点开列出hardware_id与全部键值 (展开状态随行留着, 新消息不复位)
+function StatusLine({ row, age }: { row: StatusRow; age: ReactNode }) {
+  const [isOpen, setOpen] = useState(false)
+  const hasDetail = row.hardwareId !== '' || row.values.length > 0
+  return (
+    <li>
+      <button
+        type="button"
+        aria-expanded={hasDetail ? isOpen : undefined}
+        disabled={!hasDetail}
+        className="flex w-full items-baseline gap-2 rounded-sm text-left enabled:hover:bg-surface-hover"
+        onClick={() => setOpen((open) => !open)}
+      >
+        <ChevronRight
+          aria-hidden
+          className={`size-3 shrink-0 self-center text-foreground-tertiary transition-transform ${isOpen ? 'rotate-90' : ''} ${hasDetail ? '' : 'invisible'}`}
+        />
+        <span className={`shrink-0 font-medium ${LEVEL_STYLES[row.level].className}`}>{LEVEL_STYLES[row.level].label}</span>
+        {row.name && <span className="shrink-0 text-foreground-secondary">{row.name}</span>}
+        <span className="min-w-0 flex-1 break-all text-foreground">{row.message || '(空)'}</span>
+        {age}
+      </button>
+      {isOpen && (
+        <dl className="grid grid-cols-[auto_1fr] gap-x-3 py-0.5 pl-5 font-mono">
+          {row.hardwareId !== '' && (
+            <>
+              <dt className="text-foreground-tertiary">hardware_id</dt>
+              <dd className="break-all text-foreground">{row.hardwareId}</dd>
+            </>
+          )}
+          {row.values.map(({ key, value }, index) => (
+            <div key={index} className="contents">
+              <dt className="text-foreground-secondary">{key}</dt>
+              <dd className="break-all text-foreground">{value === '' ? '(空)' : value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+    </li>
   )
 }
 
@@ -229,10 +272,24 @@ function MessageChannel({
   variant: MessageVariant
 }) {
   const shown = useDecodedAt(channel, time, placeholder)
-  const rows = variant === 'status' && shown.kind === 'decoded' && channel.type ? statusRows(channel.type, shown.tree) : null
+  // 状态视图里也能切回原始消息树, 看行里没写出的字段
+  const [isRaw, setRaw] = useState(false)
+  const canRow = variant === 'status' && isStatusType(channel.type)
+  const rows = canRow && !isRaw && shown.kind === 'decoded' ? statusRows(channel.type!, shown.tree) : null
   return (
     <section aria-label={channel.name} className="flex flex-col gap-1 rounded-md bg-surface-2 p-2">
-      <ChannelHeader channel={channel} />
+      <ChannelHeader channel={channel}>
+        {canRow && (
+          <button
+            type="button"
+            aria-pressed={isRaw}
+            className={`press ml-auto shrink-0 rounded-sm border px-1.5 ${isRaw ? 'border-line-strong text-foreground' : 'border-transparent text-foreground-tertiary hover:text-foreground'}`}
+            onClick={() => setRaw((raw) => !raw)}
+          >
+            原始
+          </button>
+        )}
+      </ChannelHeader>
       {rows && shown.kind === 'decoded' ? (
         <StatusLines rows={rows} receiveTime={shown.receiveTime} time={time} />
       ) : shown.kind === 'decoded' ? (

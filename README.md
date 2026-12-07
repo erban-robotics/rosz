@@ -6,22 +6,22 @@
 
 ## 安装
 
-产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.12.0` 为例:
+产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.13.0` 为例:
 
-- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.12.0`
+- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.13.0`
 - uv 项目: 在 `pyproject.toml` 里钉住版本, 并写同一版本的 Release 地址, 升级时两处一起改:
 
   ```toml
   [project]
-  dependencies = ["rosz==0.12.0"]
+  dependencies = ["rosz==0.13.0"]
 
   [tool.uv]
-  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.12.0"]
+  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.13.0"]
   ```
-- CLI 与查看器: 下载 `rosz-0.12.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
-- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.12.0/erban-robotics-rosz-wasm-0.12.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
-- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.12.0/erban-robotics-rosz-ui-0.12.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
-- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.12.0" }` (只解码用 `rosz-decode`)
+- CLI 与查看器: 下载 `rosz-0.13.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
+- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.13.0/erban-robotics-rosz-wasm-0.13.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
+- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.13.0/erban-robotics-rosz-ui-0.13.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
+- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.13.0" }` (只解码用 `rosz-decode`)
 
 从 0.5 升级到 0.6 有不兼容的改动, 见 [MIGRATION.md](MIGRATION.md).
 
@@ -101,9 +101,9 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
 
 本机起 HTTP + WebSocket 服务 (默认只听 127.0.0.1, 端口 7450, 被占用时随机; `--port` 指定), 以 Chromium 系浏览器的 `--app` 独立窗口打开: 按 xdg 默认浏览器, 再扫 PATH 找 Chrome / Chromium / Edge / Brave / Vivaldi / Deepin 浏览器, 浏览器配置用独立目录 `~/.local/share/rosz/browser-profile`; 都没有则在默认浏览器开标签页. 关窗即退出 (浏览器子进程退出, 或 WebSocket 全断超过 5 秒), Ctrl+C 同时关窗. `--no-open` 只打印地址不开窗口, 页面全关掉也不退出.
 
-界面: 左侧话题树 (按命名空间折叠, 已订阅的显示频率, 解不了的类型变灰, transient_local 标 "静态"), 右侧面板区 (图像, 消息树, 3D 与地图等面板, 可拖动成并排或标签页, 可关掉, "添加视图" 可加别的面板) 与其下的曲线区. 面板要看哪些话题才订阅哪些:
+界面: 左栏 (可收起, 拖右边调宽, 宽度存本地) 在话题树与服务与动作树间切换; 话题树按命名空间折叠, 已订阅的显示频率, 解不了的类型变灰, transient_local 标 "静态". 右侧面板区 (图像, 消息树, 状态, 3D 与地图等面板, 可拖动成并排或标签页, 可关掉, "添加视图" 可加别的面板) 与其下的曲线区. 界面上不铺说明文字, 操作说明与快捷键在顶栏右端的 "?" 里. 面板要看哪些话题才订阅哪些:
 
-- 点话题树里的话题 (或 Ctrl+K 按话题名与类型搜索, 空格分开多个词, 回车) 即加进面板, 再点移出. 图像话题进图像面板, 多路并排; 3D 能画的进 3D 或地图 (见下), 其余进消息树面板, 能解的另在曲线区列出数值字段, 点字段画最近 10 秒的曲线. 加了哪些, 面板的拖动排布与曲线所选字段都存在浏览器本地 (固定端口 7450 同源才保留), 下次打开仍在; 首次打开自动挑一路彩色, 一路深度 (给了 `--layout` 就不挑). 关掉了图像或消息树面板后再点话题, 面板在右侧重新打开; "恢复默认布局" 只复位排布, 不清已加的话题 (自己用 "添加视图" 加的面板除外)
+- 点话题树里的话题 (或 Ctrl+K 按名与类型搜索话题, 服务与动作, 空格分开多个词, 回车) 即加进面板, 再点移出. 图像话题进图像面板, 多路并排; 3D 能画的进 3D 或地图 (见下), 其余进消息树面板, 能解的另在曲线区列出数值字段 (不含 `header`), 点字段画最近 10 秒的曲线, 点组名 (如 `position`) 整组加或去. 曲线横轴为收到的时刻: 查看器只有实时接收, 没有按消息时间戳回放的模式. 消息树里的小数按 10 位有效数字显示. 加了哪些, 面板的拖动排布与曲线所选字段都存在浏览器本地 (固定端口 7450 同源才保留), 下次打开仍在; 首次打开自动挑一路彩色, 一路深度 (给了 `--layout` 就不挑). 关掉了图像或消息树面板后再点话题, 面板在右侧重新打开; "恢复默认布局" 只复位排布, 不清已加的话题 (自己用 "添加视图" 加的面板除外)
 - 图像: `CompressedImage` 的 JPEG / PNG 彩色, `16UC1; zstd` 与 `16UC1; compressedDepth` 深度 (伪彩色, 悬停显示该点毫米值); 原始 `Image` 的 `rgb8` `bgr8` `rgba8` `bgra8` `mono8` 彩色与 `16UC1` `mono16` `32FC1` 深度. 不支持的格式 (如 zstd_image_transport 的 `zstd`) 与空数据整路变灰, 面板上写明原因
 - 无定义的类型变灰, 消息树里只显示名称, 类型与原因
 - 3D 与地图是两个视图, 各选各的话题, 默认叠成右侧一栏的标签页 (3D 在前). 两边都选的话题只订阅一份, 藏在后面的标签页不订阅. 话题行尾每个视图一个按钮: 实心的正在画它 (淡色为选了但在后面的标签页里), 点一下只增删那个视图, 虚线框的点了会重新打开该视图; 点话题行 (或 Ctrl+K 后回车) 等于点亮边的那个按钮. 亮边的优先是正看得见的视图, 几个都看得见时栅格, 路径, 多边形与位姿归地图, 其余归 3D
@@ -112,19 +112,19 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
 - 3D 没选过时默认全部 TF 话题. 视图为 rosz-ui 的 3D 场景 (与 ADP 回放同一套): `TFMessage` (`/tf` `/tf_static` 等), `PointCloud2` 与 `LaserScan` 话题, 坐标系画成坐标轴, 名字与指向父坐标系的连线; `LaserScan` 按 `angle_min` `angle_increment` 换算成扫描坐标系 z=0 的点 (丢掉超出 `range_min` 到 `range_max` 与非有限值的), 之后与点云一样画; 点云按其 frame 经 TF 树换算后画成固定像素的方块, 叠画最近 1.5 s 的帧 (各帧按收到时的 TF 换算, 类似 RViz 的 Decay Time), 有 `rgb` 字段时用其颜色, 没有的按在基座标系的高度用 turbo 色表上色 (范围取所叠点高度的 2% 到 98% 分位); 超过 20 万点等间隔抽取. 一切换算到 "基座标系" (默认最大那棵 TF 树的根, 可选); TF 取各边最新的一条, 不按点云时间戳插值. 3D 或地图视图看得见时就订阅全部 TF 话题 (换算要用). 视角只在打开或换了话题, 基座标系时取景一次, 数据更新不复位 ("重新取景" 可手动再取). 浏览器拿不到 WebGL 时只在视图内提示. 不显示机器人模型
 - 3D 与地图还画下列话题, 也都按各自的 frame 换算, 用最新的 TF (不看 `frame_locked`):
   - `OccupancyGrid`: 话题名含 `costmap` 的用代价地图配色 (空闲透明, 代价渐变, 内切与致命障碍各一色, 半透明叠在地图上; 照 RViz 的排法但饱和度低; 名字还含 `local` 的偏橙, 其余偏蓝紫, 叠在一起分得清), 其余用地图配色. 选了它就一并订 `<话题>_updates` (`map_msgs/OccupancyGridUpdate`) 并合并, 不必另选; 两路相互乱序时按消息时间戳定先后. 边长超过 8192 格的不画
-  - `Path`, `PolygonStamped` (折线), `PoseStamped` (箭头), `PoseWithCovarianceStamped` (箭头加 xy 平面的 95% 置信椭圆, xy 协方差全 0 不画椭圆). 话题行尾的 "数值" 另把它加进消息树与曲线
+  - `Path`, `PolygonStamped` (折线), `PoseStamped` (箭头), `PoseWithCovarianceStamped` (箭头加 xy 平面的 95% 置信椭圆, xy 协方差全 0 不画椭圆). 话题行尾的 "消息树" 另把它加进消息树与曲线
   - `MarkerArray` 的 SPHERE, LINE_STRIP, ARROW: 按 ns 与 id 累积, 支持 DELETE, DELETEALL 与 lifetime (按接收时刻算, 有新消息到才会走到期); 其余类型不画并标出个数
 - transient_local 话题 (如 `/tf_static`) 订阅时先取各发布端缓存的历史 (rmw_zenoh 的 AdvancedPublisher 缓存, 深度为发布端 QoS 的 history depth), 所以晚于发布打开查看器也看得到; 同一话题的发布端 durability 不一时, 有一个 transient_local 即按 transient_local 订阅. 从未发布过的 transient_local 话题 (如没有过目标的 action `_action/status`) 自然取不到
 
 ### 在页面上操作
 
-顶上一行是工具, 默认都不选, 此时在地图上点拖只是平移. 发布, 调服务与发 goal 都先显示要发的完整内容 (名字, 类型, 缺的字段已补零值), 再点一次确认才发. 换工具, 改内容或断线时, 没确认的作废; 一次确认只发一次, 失败不重试. 发出后的结果在右侧的记录里. 刷新页面后工具, 改过的话题名与记录都复位.
+顶上一行是工具 (目标, 初始位姿, 编辑地图), 默认都不选, 此时在地图上点拖只是平移. 发布, 调服务与发 goal 都先显示要发的内容 (缺的字段已补零值), 再确认才发 (实心按钮, 或 Enter; Esc 放弃). 换工具, 改内容或断线时, 没确认的作废; 一次确认只发一次, 失败不重试. 调服务与动作, 编辑地图与记录在面板区右侧的浮层抽屉里, 不挤动布局, 右上角或 Esc 关掉 (只是收起, 记录从顶栏的记录按钮再打开); 新的结果另在右下角提示几秒. 刷新页面后工具, 改过的话题名与记录都复位.
 
-- 点选 (目标, 初始位姿): 在看得见的地图视图上按下定位置, 往要朝的方向拖动, 松开后确认. 工具选中时地图只留这个视图里本来选着的地图类图层 (栅格, 路径, 多边形与位姿, 一个也没选时才是全部地图类话题. 不用全部: Nav2 代价地图的各层也发栅格, 有的坐标系不对, 如局部代价地图的静态层按 odom 系发整张图, 画出来是一张错位的图), 左键不平移, 可用中键或右键平移, 滚轮缩放. Esc, 再点一次工具或发完即退出, 图层恢复原样
+- 点选 (目标, 初始位姿): 在看得见的地图视图上按下定位置, 往要朝的方向拖动, 松开后在地图底部浮着的卡片里确认 (话题名也在卡片里改). 地图切到后面的标签页时卡片随之不见, 不能对着看不见的目标确认. 工具选中时地图只留这个视图里本来选着的地图类图层 (栅格, 路径, 多边形与位姿, 一个也没选时才是全部地图类话题. 不用全部: Nav2 代价地图的各层也发栅格, 有的坐标系不对, 如局部代价地图的静态层按 odom 系发整张图, 画出来是一张错位的图), 左键不平移, 可用中键或右键平移, 滚轮缩放. Esc, 再点一次工具或发完即退出, 图层恢复原样
   - 默认发到 `/goal_pose` (`PoseStamped`) 与 `/initialpose` (`PoseWithCovarianceStamped`, 协方差同 RViz 默认: x, y 为 0.25, yaw 为 0.0685), 话题名可改
   - `frame_id` 为地图的坐标系 (同右上角的光标坐标), 确认时显示. 有几张不同坐标系的地图时取第一张画出的. 没有地图, 或它换算不到基座标系时不能发, 并说明原因. `header.stamp` 为后端发布时的时间
   - 发布前先查订阅者, 最多等 2 s. 只认类型与定义都一致的, 不算本查看器自己的订阅, 没有就不发
-- 服务与动作: 列出在线的 (可搜索, 可刷新, 不含 action 的内部服务), 选中后给出各字段都是零值的 JSON 来改
+- 服务与动作: 左栏切到 "服务与动作", 按命名空间列出在线的 (每 3 s 刷新, 不含 action 的内部服务; 各节点自带的参数服务默认藏起, 底部开关显示), 点一项在右侧抽屉里给出各字段都是零值的 JSON 来改
   - 服务显示应答或错误. 超时默认 60 s, 最长 600 s. 超时或 server 中途下线时结果未知, 请求可能已执行
   - 动作显示接受与否, 最新的反馈 (最多每秒约 10 次, 中间的不显示), 终态与结果. 没停下的 goal 常驻在顶上一行, 随时可以取消, 不必确认. server 接受取消不等于 goal 已停下, 没有到终态就仍可能在执行
 - 页面断开 (关掉, 刷新) 时, 后端取消这个页面发的, 还没停下的 goal, 别的页面发的不受影响. 已发出的服务请求照常执行. 点选发的目标只是一条消息, 断开后不会取消, Nav2 照常走. 网络直接断开或电脑休眠时没有关闭帧, 最长要过 30 到 40 s 才发现断开, 期间 goal 照常执行
@@ -132,7 +132,7 @@ rosz view --router tcp/192.168.1.10:7447    # 或 export ROSZ_ROUTER 后直接 r
 
 ### 编辑地图
 
-选 "编辑地图" 后, 在地图视图里改一张 `OccupancyGrid`, 期间这个视图只显示它 (换别的栅格在操作栏里选; 默认选地图视图里显示着的, 代价地图排在后面). 编辑只在本页面上显示, 保存时才发给保存服务. 再点一次工具退出, 编辑记录仍在, 刷新页面就没了.
+选 "编辑地图" 后, 在地图视图里改一张 `OccupancyGrid`, 期间这个视图只显示它 (换别的栅格在右侧抽屉里选; 默认选地图视图里显示着的, 代价地图排在后面). 编辑只在本页面上显示, 保存时才发给保存服务. 再点一次工具退出, 编辑记录仍在, 刷新页面就没了.
 
 - 矩形 (R): 按住左键拖出屏幕上的正矩形, 地图转过时落到地图上是斜的四边形. 多边形 (P): 逐个点顶点, 双击, 点回起点或按 Enter 闭合. 两种都先框选再选操作, 把选中的格设成三种状态之一: 占用 (W), 空闲 (F, 未知也改成空闲), 未知 (U). 格中心在框里的才算选中
 - 画笔 (A): 按住左键涂, 同样三种操作, 半径用滑块或 `[` `]` 调 (1 到 30 格)
@@ -192,7 +192,7 @@ rosz view --no-open --listen 192.168.1.10 --port 7450 --layout layout.json   # �
 }
 ```
 
-`panels` 为面板区的布局描述 (schema 见 `packages/rosz-ui/src/views/catalog.ts`), 点话题树会把话题加进 id 为 `image` (图像) 与 `message` (消息树) 的视图. 3D 与地图视图都是 `scene3d` 类型, `"projection": "top"` 的是地图, id 用 `scene3d` 与 `map` (关掉后由话题行尾的按钮按这两个 id 重新打开; 没给的用内置默认). `"type": "status"` 的状态视图与消息树取同样的话题 (`{"kind": "message", "name": "/话题"}`), `diagnostic_msgs/DiagnosticStatus` 与 `DiagnosticArray` 的每条状态写成一行: 等级 (正常, 警告, 错误, 过时, 按 `level` 着色), 名字, `message`, 以及距页面最新收到的数据过了几秒 (每秒刷新, 发布方停了能看出来); 其他类型仍显示为消息树. 图层用 `{"kind": "drawable", "name": "/话题"}` 按名选, `{"kind": "transform"}` 为全部 TF, `{"kind": "map"}` 为全部地图相关的; 都不给 `name` 的 `drawable` 为一切能画的. `frame` 配 `"frameFallback": true` 时为优先的基座标系, 它出现前自动选, 不配则只用它. `rotation` 为转正角度. 布局树没引用的视图先不打开.
+`panels` 为面板区的布局描述 (schema 见 `packages/rosz-ui/src/views/catalog.ts`), 点话题树会把话题加进 id 为 `image` (图像) 与 `message` (消息树) 的视图. 3D 与地图视图都是 `scene3d` 类型, `"projection": "top"` 的是地图, id 用 `scene3d` 与 `map` (关掉后由话题行尾的按钮按这两个 id 重新打开; 没给的用内置默认). `"type": "status"` 的状态视图与消息树取同样的话题 (`{"kind": "message", "name": "/话题"}`), `diagnostic_msgs/DiagnosticStatus` 与 `DiagnosticArray` 的每条状态写成一行: 等级 (正常, 警告, 错误, 过时, 按 `level` 着色), 名字, `message`, 以及距页面最新收到的数据过了几秒 (每秒刷新, 发布方停了能看出来); 点一行展开 `hardware_id` 与全部 `values` 键值, 话题右上的 "原始" 切回整条消息树; 其他类型仍显示为消息树. 图层用 `{"kind": "drawable", "name": "/话题"}` 按名选, `{"kind": "transform"}` 为全部 TF, `{"kind": "map"}` 为全部地图相关的; 都不给 `name` 的 `drawable` 为一切能画的. `frame` 配 `"frameFallback": true` 时为优先的基座标系, 它出现前自动选, 不配则只用它. `rotation` 为转正角度. 布局树没引用的视图先不打开.
 
 
 早期格式 (没发版过) 的顶层 `scene3d` 仍可用: `{"topics": ["/map", "/tf"], "frame": "map", "share": 0.8}`, `topics` 必填, `share` 为那一栏的宽度比例 (默认 0.4). 它换成右侧一栏的 3D 视图, `panels` 里没有 id 为 `map` 的视图时后面另叠默认的地图 (id `scene3d` 已被占用时 3D 另取一个). 两处都没有 3D 或地图视图的文件, 也照旧在右侧加一栏 (不要的给 `"scene3d": {"topics": []}`). 旧浏览器里存的排布与选过的 3D 话题, 打开时同样换成右侧一栏; 旧的存储键不删.

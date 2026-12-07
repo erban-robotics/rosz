@@ -148,6 +148,12 @@ export function createOperations(send: (message: Message) => void) {
     query,
     fill,
     discard,
+    /** 打开某个工具 (已开着就不动); 换工具时作废等确认的内容 */
+    openTool(tool: Tool) {
+      if (!state.isConnected || state.tool === tool) return
+      discard()
+      set({ tool })
+    },
     /** 选工具, 再选一次即退出 */
     selectTool(tool: Tool | null) {
       if (!state.isConnected) return

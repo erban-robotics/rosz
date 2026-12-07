@@ -85,9 +85,9 @@
     background: var(--surface-2);
     color: var(--foreground);
   }
-  /* 人最近操作的tabset里的当前tab: 胶囊混主色 */
+  /* 人最近操作的tabset里的当前tab: 与选中行同一种蓝薄层 */
   .view-workspace [data-tabset-active] [data-tab][data-tab-selected] {
-    background: color-mix(in oklch, var(--primary) 22%, var(--surface-2));
+    background: var(--primary-soft);
   }
   .view-workspace [data-tab][data-tab-dragging] {
     opacity: 0.5;

@@ -1,6 +1,6 @@
 // 俯视地图上点选平面位姿
 import { useFrame, useThree } from '@react-three/fiber'
-import { type RefObject, useEffect, useRef } from 'react'
+import { type ReactNode, type RefObject, useEffect, useRef } from 'react'
 import * as THREE from 'three'
 import { groundPoint, type PlanarPose, pointerOnCanvas, poseToward } from './ground'
 import type { FrameResolver } from './tf-tree'
@@ -14,6 +14,8 @@ export type PosePicking = {
   onPick: (pose: PlanarPose) => void
   /** 这一次没取得的原因 */
   onFail?: (reason: string) => void
+  /** 浮在地图上方的说明与确认 (由应用给出), 点选时显示 */
+  overlay?: ReactNode
 }
 
 // 拖得比这短 (像素) 定不出朝向
