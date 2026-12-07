@@ -280,17 +280,11 @@ export function MapEditorPanel({ editing: map, hasMap }: { editing: MapEditing; 
               value={brushRadius}
               onChange={(event) => edits.set({ brushRadius: event.target.valueAsNumber })}
             />
-            {brushRadius} 格 ([ ] 调)
+            {brushRadius} 格
           </label>
         </div>
       )}
-      <p className="text-muted-foreground">
-        {tool === 'rectangle' && '按住左键拖出矩形, 再选操作. '}
-        {tool === 'polygon' && '左键逐个点顶点, 双击, 点回起点或按 Enter 闭合, 再选操作. '}
-        {tool === 'brush' && '按住左键涂, 松开算一条. '}
-        中键或右键拖动平移, 滚轮缩放, Esc 退出. 只改栅格, 保存前不影响别处
-      </p>
-      <p>编辑记录 (Ctrl+Z 删最后一条)</p>
+      <p>编辑记录</p>
       {elsewhere > 0 && <p className="text-status-warning">有 {elsewhere} 条是别的地图上的, 没有显示, 也不会保存</p>}
       <ol className="flex flex-col gap-1">
         {records.length === 0 && <li className="text-muted-foreground">还没有</li>}

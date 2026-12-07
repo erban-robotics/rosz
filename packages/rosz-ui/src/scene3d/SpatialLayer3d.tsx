@@ -127,7 +127,7 @@ function TransformLayer3d({ layer }: { layer: SceneTransformLayer }) {
         <group key={frame} ref={(group) => attach(frame, group)} matrixAutoUpdate={false}>
           <PoseAxes />
           <Html
-            className="pointer-events-none rounded-sm bg-surface-2/90 px-1 font-mono text-[11px] whitespace-nowrap text-foreground-secondary"
+            className="pointer-events-none rounded-sm bg-surface-2/90 px-1 font-mono text-xs whitespace-nowrap text-foreground-secondary"
             style={{ transform: 'translate(4px, -50%)' }}
           >
             {frame}

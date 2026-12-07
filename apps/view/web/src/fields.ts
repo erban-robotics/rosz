@@ -4,6 +4,7 @@
  *   下标换成名字 (JointState 的 `position[joint3]`)
  * - 64 位整数 (BigInt) 换成 number (曲线只要近似值); 布尔与字符串不算
  * - 超过 [`ARRAY_LIMIT`] 项的数组不摊 (点云, 图像字节), 免得字段多到没法选也拖慢解码
+ * - 顶层的 `header` 不算: 时间戳是采样时刻不是数据, 曲线横轴用接收时刻
  */
 import { loadedRosz, type Sample } from '@erban-robotics/rosz-ui'
 
@@ -27,6 +28,7 @@ function walk(value: unknown, path: string, out: Fields) {
 function walkRecord(record: Record<string, unknown>, prefix: string, out: Fields) {
   const names = Array.isArray(record.name) && record.name.every((item) => typeof item === 'string') ? (record.name as string[]) : null
   for (const [key, child] of Object.entries(record)) {
+    if (prefix === '' && key === 'header') continue
     const path = prefix ? `${prefix}.${key}` : key
     if (names && key !== 'name' && isArrayLike(child) && child.length === names.length && child.length <= ARRAY_LIMIT) {
       names.forEach((name, index) => walk(child[index], `${path}[${name}]`, out))

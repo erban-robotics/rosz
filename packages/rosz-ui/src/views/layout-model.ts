@@ -81,7 +81,8 @@ export function matchesBinding(binding: LayerBinding, channel: ChannelInfo) {
 
 // 给人看的绑定说明, 如"序列 · 角色end_effector_position"; 缺层空状态与图层开关用
 export function describeBinding(binding: LayerBinding) {
-  if (binding.kind === 'drawable' && binding.name) return binding.name
+  // 按名字绑定的 (查看器的话题) 只写名字, 种类由所在视图看得出
+  if (binding.name && !binding.role && !binding.derivative) return binding.name
   return [
     LAYER_KIND_LABELS[binding.kind],
     binding.role && `角色${binding.role}`,

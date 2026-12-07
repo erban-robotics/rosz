@@ -48,6 +48,18 @@ import { axisTimeline } from './axis-timeline'
 import { ViewCompositionContext, type ViewFocus, type ViewGridEditing, type ViewPosePicking } from './view-context'
 import { ViewPanel } from './ViewPanel'
 
+type ViewEntry = { label: string; type: ViewType; variant?: Partial<ViewSpec> }
+// "添加视图"菜单: 回放列全部视图类型; 实时没有时间轴, 不列序列泳道与事件轨道, 另列俯视的地图
+const REPLAY_VIEW_ENTRIES: ViewEntry[] = (Object.keys(VIEW_TYPE_LABELS) as ViewType[]).map((type) => ({
+  label: VIEW_TYPE_LABELS[type],
+  type,
+}))
+const LIVE_VIEW_ENTRIES: ViewEntry[] = [
+  { label: VIEW_TYPE_LABELS.scene3d, type: 'scene3d' },
+  { label: '地图', type: 'scene3d', variant: { projection: 'top', title: '地图' } as Partial<ViewSpec> },
+  ...(['image', 'message', 'status'] as const).map((type) => ({ label: VIEW_TYPE_LABELS[type], type })),
+]
+
 // 分割线, tab, 拖放提示的样式在index.css的"视图区"一段, 按Workspace的data属性写
 function renderTab(tab: TabNode<null>, props: TabRenderProps) {
   return (
@@ -274,12 +286,12 @@ export function ViewComposition({
     [currentViews],
   )
 
-  function addView(type: ViewType) {
+  function addView(type: ViewType, variant?: Partial<ViewSpec>) {
     const workspace = workspaceRef.current
     if (!workspace) return
     const previous = currentViews()
     const id = uniqueViewId(type, previous)
-    const created = createView(type, catalog)
+    const created = { ...createView(type, catalog), ...variant } as ViewSpec
     // 已有同名的视图时标题带上序号, tab上分得清
     const titles = Object.values(previous).map(viewTitle)
     let index = 1
@@ -328,9 +340,14 @@ export function ViewComposition({
             />
           </>
         )}
-        <span className="ml-auto hidden text-xs text-muted-foreground xl:inline">
-          {isLive ? '拖动面板tab重排 · 拖分界线调大小' : '空格播放 · ←→逐帧 · 拖动面板tab重排 · 拖分界线调大小'}
-        </span>
+        {/* 实时 (查看器) 的操作说明收在应用自己的帮助里 */}
+        {isLive ? (
+          <span className="ml-auto" />
+        ) : (
+          <span className="ml-auto hidden text-xs text-muted-foreground xl:inline">
+            空格播放 · ←→逐帧 · 拖动面板tab重排 · 拖分界线调大小
+          </span>
+        )}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button variant="outline" size="sm">
@@ -339,9 +356,9 @@ export function ViewComposition({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            {(Object.keys(VIEW_TYPE_LABELS) as ViewType[]).map((type) => (
-              <DropdownMenuItem key={type} onSelect={() => addView(type)}>
-                {VIEW_TYPE_LABELS[type]}
+            {(isLive ? LIVE_VIEW_ENTRIES : REPLAY_VIEW_ENTRIES).map(({ label, type, variant }) => (
+              <DropdownMenuItem key={label} onSelect={() => addView(type, variant)}>
+                {label}
               </DropdownMenuItem>
             ))}
           </DropdownMenuContent>

@@ -161,7 +161,7 @@ export type LayerBinding = {
 }
 
 export const VIEW_TYPE_LABELS: Record<ViewType, string> = {
-  scene3d: '3D场景',
+  scene3d: '3D',
   image: '图像',
   series: '序列泳道',
   events: '事件轨道',

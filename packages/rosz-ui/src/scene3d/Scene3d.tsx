@@ -226,7 +226,7 @@ class SceneBoundary extends Component<{ resetKey: string; children: ReactNode },
 
 /**
  * 3D场景 (r3f): 地面网格与原点坐标轴, 叠末端轨迹图层与空间图层 (TF树, 位姿, 点云, 3D关键点); 可拖动旋转缩放,
- * 左下角列图例. 各图层按其坐标系经TF树 (`transforms`, 全部坐标变换图层, 不必都画) 换算到基座标系`baseFrame`, 换算不了的不画;
+ * 左下角列轨迹的图例 (线色即轨迹色; 其余图层的颜色另有来源, 不列). 各图层按其坐标系经TF树 (`transforms`, 全部坐标变换图层, 不必都画) 换算到基座标系`baseFrame`, 换算不了的不画;
  * `baseFrame`为null时不换算. 取景只在换了图层或基座标系后做一次, 数据更新不复位视角, 右上角可重新取景.
  * 浏览器不支持WebGL或渲染出错时给出说明. 轨迹上自上次不连续 (跳转, 步进, 循环回绕, 切轴) 起走过的一段为尾迹, 实色描出.
  * 按需渲染 (`frameloop="demand"`): 播放, 拖动, 视角同步, 数据更新时才画一帧; `isActive`为false (所在面板被藏起) 时不随播放重画.
@@ -403,6 +403,10 @@ export function Scene3d({
           </Canvas>
         </SceneBoundary>
       )}
+      {posePicking?.overlay && !isUnsupported && (
+        // 贴底: 点选的箭头多在画面中间, 不挡它
+        <div className="absolute bottom-2 left-1/2 w-max max-w-[calc(100%-1rem)] -translate-x-1/2">{posePicking.overlay}</div>
+      )}
       {gridEditing && !isUnsupported && (
         <>
           <GridEditorPreview svgRef={svgRef} />
@@ -444,12 +448,6 @@ export function Scene3d({
               style={{ background: trackColor(index), opacity: track.isTarget ? TARGET_OPACITY : 1 }}
             />
             <span className="font-mono">{track.label}</span>
-          </li>
-        ))}
-        {layers.map((layer, index) => (
-          <li key={layer.channel} className="flex items-center gap-1">
-            <span className="inline-block size-1.5 rounded-full" style={{ background: trackColor(tracks.length + index) }} />
-            <span className="font-mono">{layer.label}</span>
           </li>
         ))}
       </ul>

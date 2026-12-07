@@ -3,7 +3,7 @@
  * 点它只增删那个视图. 点话题行等于点亮边的那个
  * (`defaultTarget`); 虚线框的点了会重新打开该视图. 专注模式中的视图不能改.
  */
-import type { ChannelInfo } from '@erban-robotics/rosz-ui'
+import { type ChannelInfo, Hint } from '@erban-robotics/rosz-ui'
 import { toggleSceneTopic } from './layout'
 import { defaultTarget, type SceneTarget } from './scene'
 
@@ -33,20 +33,23 @@ export function TargetButtons({
         : 'border-primary bg-primary-soft text-foreground'
       : isDefault
         ? 'border-primary text-foreground'
-        : 'border-line text-foreground-tertiary'
+        : 'border-line text-foreground-secondary hover:text-foreground'
     return (
-      <button
-        key={target.id}
-        type="button"
-        aria-pressed={isDrawn}
-        aria-label={`${target.title}: ${channel.name}`}
-        title={describe(target, isDrawn, isDefault)}
-        disabled={target.isFocused}
-        className={`rounded-sm border px-1 text-[11px] disabled:opacity-40 ${target.isOpen ? '' : 'border-dashed'} ${style}`}
-        onClick={() => toggleSceneTopic(target.id, channel, catalog)}
-      >
-        {target.title}
-      </button>
+      <Hint key={target.id} text={describe(target, isDrawn, isDefault)}>
+        {/* 禁用的按钮不发指针事件, 提示挂在外层 */}
+        <span className="inline-flex">
+          <button
+            type="button"
+            aria-pressed={isDrawn}
+            aria-label={`${target.title}: ${channel.name}`}
+            disabled={target.isFocused}
+            className={`rounded-sm border px-1 disabled:opacity-40 ${target.isOpen ? '' : 'border-dashed'} ${style}`}
+            onClick={() => toggleSceneTopic(target.id, channel, catalog)}
+          >
+            {target.title}
+          </button>
+        </span>
+      </Hint>
     )
   })
 }

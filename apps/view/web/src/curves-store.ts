@@ -40,6 +40,17 @@ export function toggleCurveField(topic: string, field: string) {
   save(next)
 }
 
+/** 一组字段一起加或一起去: 组里有没选的就全选上, 都选了就全去掉 */
+export function toggleCurveGroup(topic: string, fields: string[]) {
+  const current = chosen[topic] ?? []
+  const isAll = fields.every((field) => current.includes(field))
+  const next = { ...chosen }
+  const updated = isAll ? current.filter((item) => !fields.includes(item)) : [...new Set([...current, ...fields])]
+  if (updated.length > 0) next[topic] = updated
+  else delete next[topic]
+  save(next)
+}
+
 export function forgetCurves(topic: string) {
   if (!(topic in chosen)) return
   const next = { ...chosen }

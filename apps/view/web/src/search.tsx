@@ -1,14 +1,20 @@
 /**
- * Ctrl+K (macOS 为 Cmd+K) 话题搜索: 按话题名与类型查, 空格分开的几个词都要命中 (名或类型里含, 不分大小写).
- * 上下键选, Enter 即同点话题树 (加进面板或移出), Esc 关. 行尾的按钮也与话题树相同, 点它不关搜索. rosz-ui 没有命令面板组件, 先在查看器里写.
+ * Ctrl+K (macOS 为 Cmd+K) 搜索话题与服务, 动作: 按名与类型查, 空格分开的几个词都要命中 (名或类型里含, 不分大小写).
+ * 上下键选, Enter 即同点左栏 (话题加进面板或移出, 服务与动作在右侧打开调用), Esc 关. 话题行尾的按钮与话题树相同,
+ * 点它不关搜索. 参数服务不列 (同服务树的默认). rosz-ui 没有命令面板组件, 先在查看器里写.
  */
 import type { ChannelInfo } from '@erban-robotics/rosz-ui'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import type { CallTarget } from './operate'
+import type { Operations } from './operations'
+import { isParameterService, targetId, useCallTargets } from './services'
+
+type Result = { kind: 'topic'; channel: ChannelInfo } | { kind: 'call'; target: CallTarget }
 
 // 列出的结果上限: 话题再多也只渲染这么些, 再多就该多打几个字
 const MAX_RESULTS = 50
 
-function matches(channel: ChannelInfo, terms: string[]) {
+function matches(channel: { name: string; type?: string | null }, terms: string[]) {
   const haystack = `${channel.name}\n${channel.type ?? ''}`.toLowerCase()
   return terms.every((term) => haystack.includes(term))
 }
@@ -18,11 +24,15 @@ export function TopicSearch({
   selected,
   onPick,
   renderAction,
+  operations,
+  onPickCall,
 }: {
   catalog: ChannelInfo[]
   selected: string[]
   onPick: (channel: ChannelInfo) => void
   renderAction: (channel: ChannelInfo) => ReactNode
+  operations: Operations
+  onPickCall: (target: CallTarget) => void
 }) {
   const [isOpen, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -40,13 +50,17 @@ export function TopicSearch({
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
-  const results = useMemo(() => {
+  const callTargets = useCallTargets(operations, isOpen)
+  const results = useMemo<Result[]>(() => {
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
-    return catalog
-      .filter((channel) => matches(channel, terms))
-      .sort((first, second) => first.name.localeCompare(second.name))
-      .slice(0, MAX_RESULTS)
-  }, [catalog, query])
+    const byName = (first: { name: string }, second: { name: string }) => first.name.localeCompare(second.name)
+    const topics = catalog.filter((channel) => matches(channel, terms)).sort(byName)
+    const calls = callTargets.filter((target) => !isParameterService(target) && matches(target, terms)).sort(byName)
+    return [
+      ...topics.map((channel) => ({ kind: 'topic' as const, channel })),
+      ...calls.map((target) => ({ kind: 'call' as const, target })),
+    ].slice(0, MAX_RESULTS)
+  }, [catalog, callTargets, query])
 
   useEffect(() => setActive(0), [query])
   useEffect(() => {
@@ -58,16 +72,17 @@ export function TopicSearch({
     setOpen(false)
     setQuery('')
   }
-  const pick = (channel: ChannelInfo | undefined) => {
-    if (!channel) return
-    onPick(channel)
+  const pick = (result: Result | undefined) => {
+    if (!result) return
+    if (result.kind === 'topic') onPick(result.channel)
+    else onPickCall(result.target)
     close()
   }
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/40 pt-[15vh]" onMouseDown={close}>
       <div
         role="dialog"
-        aria-label="搜索话题"
+        aria-label="搜索"
         className="flex max-h-[60vh] w-[36rem] flex-col overflow-hidden rounded-md border border-line-strong bg-surface-1 shadow-lg"
         onMouseDown={(event) => event.stopPropagation()}
       >
@@ -76,7 +91,7 @@ export function TopicSearch({
           role="combobox"
           aria-expanded
           aria-controls="topic-search-results"
-          placeholder="按话题名或类型搜索 (空格分开多个词)"
+          placeholder="话题, 服务, 动作的名字或类型"
           className="border-b border-line bg-transparent px-3 py-2 text-sm text-foreground outline-none"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -90,25 +105,46 @@ export function TopicSearch({
           }}
         />
         <ul id="topic-search-results" role="listbox" ref={listRef} className="min-h-0 flex-1 overflow-auto py-1 text-xs">
-          {results.length === 0 && <li className="px-3 py-2 text-muted-foreground">没有匹配的话题</li>}
-          {results.map((channel, index) => (
-            <li
-              key={channel.id}
-              role="option"
-              aria-selected={index === active}
-              aria-disabled={channel.undecodable ? true : undefined}
-              className={`flex cursor-pointer items-baseline gap-2 px-3 py-1 ${index === active ? 'bg-surface-hover' : ''} ${channel.undecodable ? 'opacity-50' : ''}`}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => pick(channel)}
-            >
-              <span className="font-mono text-foreground">{channel.name}</span>
-              <span className="truncate text-foreground-tertiary">{channel.type}</span>
-              <span className="ml-auto shrink-0" onClick={(event) => event.stopPropagation()}>
-                {renderAction(channel) ??
-                  (selected.includes(channel.name) && <span className="text-foreground-secondary">已加, 回车移出</span>)}
-              </span>
-            </li>
-          ))}
+          {results.length === 0 && <li className="px-3 py-2 text-muted-foreground">没有匹配的</li>}
+          {results.map((result, index) => {
+            const isActive = index === active
+            const row = `flex cursor-pointer items-baseline gap-2 px-3 py-1 ${isActive ? 'bg-surface-hover' : ''}`
+            if (result.kind === 'call') {
+              const { target } = result
+              return (
+                <li
+                  key={targetId(target)}
+                  role="option"
+                  aria-selected={isActive}
+                  className={row}
+                  onMouseEnter={() => setActive(index)}
+                  onClick={() => pick(result)}
+                >
+                  <span className="font-mono text-foreground">{target.name}</span>
+                  <span className="truncate font-mono text-foreground-tertiary">{target.type}</span>
+                </li>
+              )
+            }
+            const { channel } = result
+            return (
+              <li
+                key={channel.id}
+                role="option"
+                aria-selected={isActive}
+                aria-disabled={channel.undecodable ? true : undefined}
+                className={`${row} ${channel.undecodable ? 'opacity-50' : ''}`}
+                onMouseEnter={() => setActive(index)}
+                onClick={() => pick(result)}
+              >
+                <span className="font-mono text-foreground">{channel.name}</span>
+                <span className="truncate font-mono text-foreground-tertiary">{channel.type}</span>
+                <span className="ml-auto shrink-0" onClick={(event) => event.stopPropagation()}>
+                  {renderAction(channel) ??
+                    (selected.includes(channel.name) && <span className="text-foreground-secondary">已加</span>)}
+                </span>
+              </li>
+            )
+          })}
         </ul>
       </div>
     </div>
