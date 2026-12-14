@@ -1,0 +1,12 @@
+{
+  "goalStatuses": {
+    "UNKNOWN": "已发出, 等 server 答复接受与否",
+    "ACCEPTED": "已接受",
+    "EXECUTING": "已接受, 执行中",
+    "CANCELING": "正在取消, 还没停下",
+    "SUCCEEDED": "成功 (SUCCEEDED)",
+    "CANCELED": "已取消 (CANCELED)",
+    "ABORTED": "中止 (ABORTED)",
+    "REJECTED": "被拒绝, 没有执行"
+  }
+}

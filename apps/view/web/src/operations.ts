@@ -1,11 +1,13 @@
 /**
- * 写操作 (发布, 调服务, 发 goal) 的状态: 当前工具, 等确认的内容, 发出后的记录. 协议见 apps/view/src/operate.rs.
+ * 写操作 (发布, 调服务, 发 goal) 的状态: 当前工具, 等确认的内容, 发出后的记录. 协议与 op 名见 apps/view/src/operate.rs,
+ * goal 状态名及其说明见 apps/view/protocol.json 的 goalStatuses.
  *
  * 要发的内容先交后端补全零值并校验, 原样显示, 确认后发的就是它. 消息内容一律是 JSON 文本, 不解析再写出 (会丢 64 位整数的精度).
  * 换工具, 改内容 (`discard`) 或断线时, 没确认的作废, 迟到的补全结果也不再要; 一次确认只发一次. 已发的 goal 随时可以取消.
  */
 import type { PlanarPose } from '@erban-robotics/rosz-ui'
 import type { PickTool } from './poses'
+import protocol from '../../protocol.json' with { type: 'json' }
 
 export type Tool = PickTool | 'call' | 'editMap'
 
@@ -60,16 +62,8 @@ type Message = { op: string; id?: number; [key: string]: unknown }
 const FINISHED_LIMIT = 20
 const TEXT_LIMIT = 20000
 
-const GOAL_STATUS: Record<string, string> = {
-  UNKNOWN: '已发出, 等 server 答复接受与否',
-  ACCEPTED: '已接受',
-  EXECUTING: '已接受, 执行中',
-  CANCELING: '正在取消, 还没停下',
-  SUCCEEDED: '成功 (SUCCEEDED)',
-  CANCELED: '已取消 (CANCELED)',
-  ABORTED: '中止 (ABORTED)',
-  REJECTED: '被拒绝, 没有执行',
-}
+/** goal 状态名 -> 页面上的说明 */
+const GOAL_STATUS: Record<string, string> = protocol.goalStatuses
 
 const DISCONNECTED: Record<Action['op'], string> = {
   publish: '连接已断开, 结果未知, 可能已发布',
