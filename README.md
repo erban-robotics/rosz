@@ -553,6 +553,8 @@ rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv / .action 目�
 
 两个环境变量只在建会话时读, 共享会话已有之后再改不起作用, 也不会重建. 共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
 
+会阻塞的 rosz 调用 (`connect()` 与 `rosz.shared()` 的连接, 建端点, 订阅, 缓存与 TF, 各种等待, 服务与 action 调用) 都在等待中释放 GIL, 可 Ctrl-C (抛 `KeyboardInterrupt`), 进程退出时也会返回. 被打断时调用立即返回, 但建连与声明在后台线程里照样做完, 做完后随即撤销; 所以打断后立刻重连, 旧会话可能还在后台建立, 两者短暂并存. `rosz.shared()` 被打断后下次调用重新连接. Ctrl-C 只打断主线程的等待. 例外是 `destroy()` 与采集的 `stop()`: 撤销与封口要做完, 不打断.
+
 进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务与 action 的调用方得到 `ServerLost`; 要等就先 `destroy()`. 自己发出的 goal 不会因此取消, 见 action client. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
 
 按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务与 action 调用失败抛 `rosz.CallError`, 查不到变换抛 `rosz.TransformError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.

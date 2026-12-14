@@ -8,10 +8,10 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 use rosz_access::QosProfile;
 
-use crate::exit::detach;
+use crate::exit::{block_on, detach};
 use crate::message::MessageType;
 use crate::value::to_value;
-use crate::{RUNTIME, Session, to_py_err};
+use crate::{Session, to_py_err};
 
 /// 发布端 QoS (首版): `QoSProfile(depth=10, reliability="reliable", durability="volatile")`.
 /// reliability 取 `"reliable"` / `"best_effort"`, durability 取 `"volatile"` / `"transient_local"`, history 固定 keep_last(depth).
@@ -97,8 +97,11 @@ pub(crate) fn create_publisher(
 ) -> PyResult<Publisher> {
     let qos = qos_profile.map_or(Ok(QosProfile::default()), QosArg::into_profile)?;
     let session = session.inner.snapshot();
-    let publisher = detach(py, || RUNTIME.block_on(session.create_publisher(msg_type, topic, qos)))?
-        .map_err(|e| to_py_err(py, e))?;
+    let create = {
+        let (session, msg_type, topic) = (session.clone(), msg_type.to_owned(), topic.to_owned());
+        async move { session.create_publisher(&msg_type, &topic, qos).await }
+    };
+    let publisher = block_on(py, create)?;
     let message_type = MessageType::get(py, &session.registry(), publisher.type_name())?;
     Ok(Publisher { inner: Mutex::new(Some(publisher)), message_type })
 }

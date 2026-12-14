@@ -16,7 +16,7 @@ mod service;
 mod tf;
 mod value;
 
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use numpy::{PyArray1, PyArrayMethods};
@@ -25,7 +25,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use rosz_access::{AlignError, DEFAULT_NODE_NAME, Error, Registry};
 
-use exit::{SIGNAL_POLL, block_on_interruptible, detach};
+use exit::{SIGNAL_POLL, block_on, detach};
 use message::MessageType;
 
 pyo3::create_exception!(rosz, TopicNotFound, PyLookupError, "话题不存在; `candidates` 为最相近的已知话题");
@@ -74,14 +74,17 @@ fn connect(
     let mut registry = Registry::builtin();
     let msg_dirs = msg_dirs.unwrap_or_default();
     message::load_msg_dirs(&msg_dirs, || msg_dirs.iter().try_for_each(|dir| registry.add_dir(dir).map(drop)))?;
-    let open =
-        rosz_access::Session::open_with(node_name, router.as_deref(), domain, registry, peer_interface.as_deref());
-    let session = detach(py, || RUNTIME.block_on(open))?.map_err(|e| to_py_err(py, e))?;
-    Ok(Session { inner: session })
+    let node_name = node_name.to_owned();
+    let open = async move {
+        rosz_access::Session::open_with(&node_name, router.as_deref(), domain, registry, peer_interface.as_deref())
+            .await
+    };
+    Ok(Session { inner: block_on(py, open)? })
 }
 
 /// 进程共享的会话; 进程退出时由 [`exit`] 取走并关闭
-static SHARED: Mutex<Option<rosz_access::Session>> = Mutex::new(None);
+/// (异步锁: 连接时持锁, 连接可被打断)
+static SHARED: tokio::sync::Mutex<Option<rosz_access::Session>> = tokio::sync::Mutex::const_new(None);
 
 /// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`, 节点名取 `ROSZ_NODE_NAME`, 未设或为空则为 `rosz`,
 /// `ROSZ_PEER_INTERFACE` 同 [`connect`]), 之后都返回同一个, 再改环境变量不起作用. 连不上抛异常, 下次调用重连.
@@ -91,19 +94,23 @@ fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
     static OBJECT: PyOnceLock<Py<Session>> = PyOnceLock::new();
     OBJECT.get_or_try_init(py, || {
         callback::start_log_thread(py)?;
-        // 先释放 GIL 再等锁: 别的线程可能正持锁连接
-        let open = || -> Result<rosz_access::Session, Error> {
-            let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        // 别的线程可能正持锁连接, 等锁也在 future 里
+        let open = async {
+            let mut shared = SHARED.lock().await;
             if let Some(session) = shared.as_ref() {
                 return Ok(session.clone());
             }
             let node_name = std::env::var_os(NODE_NAME_ENV).unwrap_or_default();
             let node_name = if node_name.is_empty() { DEFAULT_NODE_NAME.into() } else { node_name.to_string_lossy() };
-            let open = rosz_access::Session::open_as(&node_name, None, None, Registry::builtin());
-            let session = RUNTIME.block_on(open)?;
+            let session = rosz_access::Session::open_as(&node_name, None, None, Registry::builtin()).await?;
+            // 已开始退出时 atexit 可能已取过 SHARED, 放进去就没人关
+            if exit::is_exiting() {
+                let _ = session.close().await;
+                return Err(Error::Zenoh("进程正在退出, 共享会话已关闭".into()));
+            }
             Ok(shared.insert(session).clone())
         };
-        let inner = detach(py, open)?.map_err(|e| to_py_err(py, e))?;
+        let inner = block_on(py, open)?;
         Py::new(py, Session { inner })
     })
 }
@@ -136,16 +143,18 @@ impl Session {
     fn latest(&self, py: Python<'_>, topic: &str, timeout: f64) -> PyResult<Option<Message>> {
         let timeout = Duration::from_secs_f64(timeout.max(0.0));
         let (session, topic) = (self.inner.clone(), topic.to_owned());
-        let message = block_on_interruptible(py, async move { session.latest(&topic, timeout).await })?
-            .map_err(|e| to_py_err(py, e))?;
+        let message = block_on(py, async move { session.latest(&topic, timeout).await })?;
         Ok(message.map(Message::new))
     }
 
     /// 订阅若干话题, 返回可迭代的订阅流.
     fn subscribe(&self, py: Python<'_>, topics: Vec<String>) -> PyResult<Subscription> {
-        let names: Vec<&str> = topics.iter().map(String::as_str).collect();
-        let subscription =
-            detach(py, || RUNTIME.block_on(self.inner.subscribe(&names)))?.map_err(|e| to_py_err(py, e))?;
+        let session = self.inner.clone();
+        let subscribe = async move {
+            let names: Vec<&str> = topics.iter().map(String::as_str).collect();
+            session.subscribe(&names).await
+        };
+        let subscription = block_on(py, subscribe)?;
         Ok(Subscription { inner: Mutex::new(Some(subscription)) })
     }
 
@@ -317,6 +326,7 @@ impl Subscription {
         loop {
             let wait = deadline
                 .map_or(SIGNAL_POLL, |d| d.saturating_duration_since(std::time::Instant::now()).min(SIGNAL_POLL));
+            // 不经 block_on: 订阅流要在锁里 recv (close 时取走), 不能交给运行时; 每 SIGNAL_POLL 自己查 Ctrl-C
             let received = detach(py, || {
                 let mut guard = self.inner.lock().unwrap();
                 let subscription = guard.as_mut()?;
@@ -459,7 +469,7 @@ impl AlignedPair {
             let (d, c) = tokio::join!(session.latest(&depth, timeout), session.latest(&color, timeout));
             Ok::<_, Error>((d?, c?))
         };
-        let (depth, color) = block_on_interruptible(py, latest)?.map_err(|e| to_py_err(py, e))?;
+        let (depth, color) = block_on(py, latest)?;
         let (Some(depth), Some(color)) = (depth, color) else { return Ok(None) };
         let decoded = depth.depth().map_err(|e| e.to_string()).and_then(|d| {
             let rgb_size = color.image().map(|c| (c.width, c.height)).map_err(|e| e.to_string())?;

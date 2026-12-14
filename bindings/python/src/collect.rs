@@ -8,7 +8,7 @@ use pyo3::types::PyDict;
 use rosz_access::{CollectError, CollectOptions, CollectStats, Compression, DEFAULT_CHUNK_SIZE};
 
 use crate::RUNTIME;
-use crate::exit::detach;
+use crate::exit::{block_on, detach};
 
 fn collect_error(error: CollectError) -> PyErr {
     match error {
@@ -34,8 +34,12 @@ pub(crate) fn start(
         Some(name) => name.parse::<Compression>().map_err(PyValueError::new_err)?,
     };
     let options = CollectOptions { compression, chunk_size: chunk_size.unwrap_or(DEFAULT_CHUNK_SIZE) };
-    let names: Vec<&str> = topics.iter().map(String::as_str).collect();
-    let collector = detach(py, || RUNTIME.block_on(session.collect(&path, &names, options)))?.map_err(collect_error)?;
+    let session = session.clone();
+    let collect = async move {
+        let names: Vec<&str> = topics.iter().map(String::as_str).collect();
+        Ok(session.collect(&path, &names, options).await)
+    };
+    let collector = block_on(py, collect)?.map_err(collect_error)?;
     Ok(Collector { inner: Mutex::new(Some(collector)), last: Mutex::new(None) })
 }
 
@@ -65,6 +69,7 @@ impl Collector {
     fn stop<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let collector = self.inner.lock().unwrap().take();
         if let Some(collector) = collector {
+            // 不可打断: collector 已取出, 打断就丢了它, 文件也不封口
             let stats = detach(py, || RUNTIME.block_on(collector.stop()))?.map_err(collect_error)?;
             *self.last.lock().unwrap() = Some(stats);
         }

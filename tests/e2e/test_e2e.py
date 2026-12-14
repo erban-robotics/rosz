@@ -7,7 +7,10 @@
 import io
 import json
 import os
+import signal
 import subprocess
+import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -78,6 +81,33 @@ def test_expected_failures_are_return_values(rz):
         typo.value.candidates[0],
         "ConnectionError" in no_router.stderr,
     ] == [None, None, "无定义", "/joint_states", True]
+
+
+# 子进程自己监听一个端口但不应答: 握手能成, router 的答复等不到, connect 一直阻塞到连接时限 (约 10 s)
+CONNECT_TO_SILENT_ROUTER = """
+import socket
+import rosz
+
+silent = socket.create_server(("127.0.0.1", 0))
+print("连接中", flush=True)
+rosz.connect(f"tcp/127.0.0.1:{silent.getsockname()[1]}")
+"""
+# 留给子进程进入 connect 等待的时间
+CONNECT_SETTLE_SEC = 0.5
+# Ctrl-C 后应在这么久内退出, 远小于连接时限
+INTERRUPT_EXIT_LIMIT_SEC = 3
+
+
+def test_interrupted_connect_exits_with_keyboard_interrupt():
+    process = subprocess.Popen(
+        [sys.executable, "-c", CONNECT_TO_SILENT_ROUTER], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    assert process.stdout.readline() == "连接中\n"
+    time.sleep(CONNECT_SETTLE_SEC)
+    process.send_signal(signal.SIGINT)
+    _, stderr = process.communicate(timeout=INTERRUPT_EXIT_LIMIT_SEC)
+    # 未捕获的 KeyboardInterrupt 使 Python 以 SIGINT 结束; 段错误则为 -SIGSEGV
+    assert (process.returncode, "KeyboardInterrupt" in stderr) == (-signal.SIGINT, True), stderr
 
 
 # ---------------- CLI ----------------

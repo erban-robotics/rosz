@@ -16,12 +16,12 @@ use rosz_access::{
     BoxError, DecodeError, EncodeError, Failure, FailureHook, FailureKind, FailureOptions, ServiceOptions, Value,
 };
 
+use crate::Session;
 use crate::callback::{self, CallbackThreads};
 use crate::caller::Caller;
-use crate::exit::{block_on_interruptible, detach};
+use crate::exit::{block_on, detach};
 use crate::message::MessageType;
 use crate::value::{self, to_value};
-use crate::{RUNTIME, Session, to_py_err};
 
 /// `destroy` 默认最多等这么久, 秒: 短于 `docker stop` 的 10 s 宽限, 长 callback 拖不到被强杀
 pub(crate) const DESTROY_TIMEOUT_SEC: f64 = 5.0;
@@ -152,20 +152,19 @@ pub(crate) fn create_service(
             })
         })
     };
-    let create = || {
-        RUNTIME.block_on(async {
-            if with_caller {
-                let handler = move |request, response, caller: Option<rosz_access::Caller>| {
-                    handler(request, response, Some(caller.map(Caller::from)))
-                };
-                session.create_service_with_caller(srv_type, srv_name, options, handler).await
-            } else {
-                let handler = move |request, response| handler(request, response, None);
-                session.create_service(srv_type, srv_name, options, handler).await
-            }
-        })
+    let (create_session, srv_type, srv_name) = (session.clone(), srv_type.to_owned(), srv_name.to_owned());
+    let create = async move {
+        if with_caller {
+            let handler = move |request, response, caller: Option<rosz_access::Caller>| {
+                handler(request, response, Some(caller.map(Caller::from)))
+            };
+            create_session.create_service_with_caller(&srv_type, &srv_name, options, handler).await
+        } else {
+            let handler = move |request, response| handler(request, response, None);
+            create_session.create_service(&srv_type, &srv_name, options, handler).await
+        }
     };
-    let service = detach(py, create)?.map_err(|e| to_py_err(py, e))?;
+    let service = block_on(py, create)?;
     Ok(Service {
         name: service.name().to_owned(),
         srv_type: service.srv_type().to_owned(),
@@ -176,8 +175,11 @@ pub(crate) fn create_service(
 pub(crate) fn create_client(py: Python<'_>, session: &Session, srv_type: &str, srv_name: &str) -> PyResult<Client> {
     let session = session.inner.snapshot();
     let (request_type, response_type) = service_types(py, &session, srv_type)?;
-    let client =
-        detach(py, || RUNTIME.block_on(session.create_client(srv_type, srv_name)))?.map_err(|e| to_py_err(py, e))?;
+    let create = {
+        let (session, srv_type, srv_name) = (session.clone(), srv_type.to_owned(), srv_name.to_owned());
+        async move { session.create_client(&srv_type, &srv_name).await }
+    };
+    let client = block_on(py, create)?;
     Ok(Client { inner: Mutex::new(Some(client)), request_type, response_type })
 }
 
@@ -221,6 +223,7 @@ impl Service {
         let Some((service, threads)) = inner else { return Ok(()) };
         let in_callback = threads.is_current();
         let timeout = duration(timeout_sec);
+        // 不可打断: 服务已取出, 撤销要做完; 等待有 `timeout_sec` 时限
         detach(py, || if in_callback { drop(service) } else { service.close(timeout) })
     }
 
@@ -264,7 +267,7 @@ impl Client {
     #[pyo3(signature = (timeout_sec=None))]
     fn wait_for_service(&self, py: Python<'_>, timeout_sec: Option<f64>) -> PyResult<bool> {
         let client = self.client()?;
-        block_on_interruptible(py, async move { client.wait_for_service(timeout_sec.map(duration)).await })
+        block_on(py, async move { Ok(client.wait_for_service(timeout_sec.map(duration)).await) })
     }
 
     /// 现在有没有服务端.
@@ -280,8 +283,7 @@ impl Client {
         let client = self.client()?;
         let value = to_value(request, &self.request_type)?;
         let timeout = timeout_sec.map(duration);
-        let response = block_on_interruptible(py, async move { client.call(&value, timeout).await })?
-            .map_err(|e| to_py_err(py, e))?;
+        let response = block_on(py, async move { client.call(&value, timeout).await })?;
         Ok(self.response_type.to_object(py, response)?.unbind())
     }
 

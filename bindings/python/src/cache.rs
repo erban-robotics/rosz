@@ -2,9 +2,9 @@
 
 use pyo3::prelude::*;
 
-use crate::exit::block_on_interruptible;
+use crate::exit::block_on;
 use crate::service::duration;
-use crate::{Message, Session, to_py_err};
+use crate::{Message, Session};
 
 /// 一个话题的缓存, 用法见 README. 由 `session.cache()` 得到, 同一会话同一话题的都是同一份数据.
 #[pyclass(module = "rosz", frozen)]
@@ -15,7 +15,7 @@ pub(crate) struct Cache {
 pub(crate) fn open(py: Python<'_>, session: &Session, topic: String, depth: usize) -> PyResult<Cache> {
     let session = session.inner.clone();
     let cache = async move { session.cache(&topic, depth).await };
-    Ok(Cache { inner: block_on_interruptible(py, cache)?.map_err(|e| to_py_err(py, e))? })
+    Ok(Cache { inner: block_on(py, cache)? })
 }
 
 #[pymethods]
@@ -36,7 +36,7 @@ impl Cache {
     fn wait_newer(&self, py: Python<'_>, stamp_ns: i64, timeout_sec: f64) -> PyResult<Option<Message>> {
         let (cache, timeout) = (self.inner.clone(), duration(timeout_sec));
         let found = async move { cache.wait_newer(stamp_ns, timeout).await };
-        let found = block_on_interruptible(py, found)?.map_err(|e| to_py_err(py, e))?;
+        let found = block_on(py, found)?;
         Ok(found.map(Message::new))
     }
 

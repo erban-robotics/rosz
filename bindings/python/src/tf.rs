@@ -7,11 +7,11 @@ use pyo3::exceptions::{PyException, PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use rosz_access::{Transform, TransformError as RustTransformError, TransformStamped, Value};
 
-use crate::exit::block_on_interruptible;
+use crate::Session;
+use crate::exit::block_on;
 use crate::message::MessageType;
 use crate::service::duration;
 use crate::value::to_value;
-use crate::{Session, to_py_err};
 
 const TRANSFORM_STAMPED: &str = "geometry_msgs/msg/TransformStamped";
 const TIME: &str = "builtin_interfaces/msg/Time";
@@ -60,7 +60,7 @@ pub(crate) struct TfBuffer {
 
 pub(crate) fn open(py: Python<'_>, session: &Session) -> PyResult<TfBuffer> {
     let session = session.inner.clone();
-    let inner = block_on_interruptible(py, async move { session.tf().await })?.map_err(|e| to_py_err(py, e))?;
+    let inner = block_on(py, async move { session.tf().await })?;
     let time = MessageType::get(py, inner.registry(), TIME)?;
     let transform_stamped = MessageType::get(py, inner.registry(), TRANSFORM_STAMPED)?;
     Ok(TfBuffer { inner, time, transform_stamped })
@@ -85,7 +85,7 @@ impl TfBuffer {
         let time_ns = time.map(|time| self.time_ns(time)).transpose()?;
         let (tf, timeout) = (self.inner.clone(), duration(timeout_sec));
         let found = async move { tf.lookup(&target_frame, &source_frame, time_ns, timeout).await };
-        let found = block_on_interruptible(py, found)?.map_err(|e| to_py_err(py, e))?;
+        let found = block_on(py, found)?;
         Ok(self.transform_stamped.to_object(py, found.to_value())?.unbind())
     }
 }

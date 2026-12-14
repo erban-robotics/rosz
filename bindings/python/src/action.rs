@@ -12,11 +12,11 @@ use rosz_access::{ActionServerOptions, BoxError, CancelHook, Outcome, Value};
 
 use crate::callback::{self, CallbackThreads};
 use crate::caller::{self, Caller};
-use crate::exit::detach;
+use crate::exit::{block_on, detach};
 use crate::message::MessageType;
 use crate::service::{DESTROY_TIMEOUT_SEC, duration, failure_options};
 use crate::value::to_value;
-use crate::{RUNTIME, Session, to_py_err};
+use crate::{Session, to_py_err};
 
 const UUID_TYPE: &str = "unique_identifier_msgs/msg/UUID";
 
@@ -134,8 +134,11 @@ pub(crate) fn create_server(
         let handler = handler.clone();
         move |goal, handle| handler.call(goal, handle)
     };
-    let create = || RUNTIME.block_on(session.create_action_server(action_type, action_name, options, run));
-    let server = detach(py, create)?.map_err(|e| to_py_err(py, e))?;
+    let create = {
+        let (session, action_type, action_name) = (session.clone(), action_type.to_owned(), action_name.to_owned());
+        async move { session.create_action_server(&action_type, &action_name, options, run).await }
+    };
+    let server = block_on(py, create)?;
     Ok(ActionServer {
         name: server.name().to_owned(),
         action_type: server.action_type().to_owned(),
@@ -193,6 +196,7 @@ impl ActionServer {
         let Some(server) = inner else { return Ok(()) };
         let in_callback = self.handler.threads.is_current() || self.handler.hook_threads.is_current();
         let timeout = duration(timeout_sec);
+        // 不可打断: server 已取出, 撤销要做完; 等待有 `timeout_sec` 时限
         detach(py, || if in_callback { server.close_in_background(timeout) } else { server.close(timeout) })
     }
 
