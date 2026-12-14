@@ -574,7 +574,7 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
 
-`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
+`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值. `json` 开关下 `request::to_message(&registry, 类型, &json)` 把 JSON 按定义转成值树 (各层消息缺的字段填零值, 其余由编码校验), 命令行与查看器的写操作用它, `rosz_access::to_message` 同此.
 
 ## 浏览器 (WASM)
 

@@ -7,7 +7,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
-rosz-decode = { workspace = true, features = ["jpeg"] }
+rosz-decode = { workspace = true, features = ["jpeg", "json"] }
 thiserror.workspace = true
 # unstable: 取 Sample 的 source_info (补取历史用) 与连接信息; shared-memory: 查连接是否协商成共享内存. hiroz 本来就都开着
 zenoh = { workspace = true, features = ["unstable", "shared-memory"] }

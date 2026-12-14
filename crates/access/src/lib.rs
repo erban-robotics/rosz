@@ -15,7 +15,6 @@ mod failure;
 mod graph;
 mod peer;
 mod publish;
-mod request;
 mod service;
 mod session;
 mod shm;
@@ -39,8 +38,8 @@ pub use collect::{
 };
 pub use failure::{BoxError, Failure, FailureHook, FailureKind, FailureOptions, FailureReporter};
 pub use publish::{Publisher, QosProfile};
-pub use request::to_message;
 pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbImage};
+use rosz_decode::request::RequestError;
 pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value, msg, unknown_field};
 pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
 pub use session::{DEFAULT_NODE_NAME, Session, Subscription, connect, resolve_router};
@@ -106,6 +105,21 @@ impl Error {
             | Error::Spawn(_) => false,
         }
     }
+}
+
+impl From<RequestError> for Error {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::UnknownType(name) => Error::UnknownType(name),
+            RequestError::Encode(error) => Error::Encode(error),
+            RequestError::Decode(error) => Error::Decode(error),
+        }
+    }
+}
+
+/// JSON 转成类型 `type_name` 的值树, 命令行与查看器的写操作共用. 见 [`rosz_decode::request::to_message`].
+pub fn to_message(registry: &Registry, type_name: &str, json: &serde_json::Value) -> Result<Value<'static>, Error> {
+    Ok(rosz_decode::request::to_message(registry, type_name, json)?)
 }
 
 fn candidates_hint(candidates: &[String]) -> String {
