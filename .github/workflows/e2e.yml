@@ -1,5 +1,6 @@
 # 互通测试 (jazzy 容器内的 rclpy 对端, 入口 scripts/jazzy/ci.sh 与本地相同): 任意分支推送与 PR 都跑; release.yml 也调用它, 不过则不发布.
-# 只用 GitHub 托管 runner (公开仓库不用自托管), ubuntu-24.04 自带 docker
+# x86_64 与 aarch64 各跑一遍: wheel 与发版同样经 zig 编, 进程退出用例要在两种架构的发版式 wheel 上都过.
+# 只用 GitHub 托管 runner (公开仓库不用自托管), 两种 runner 都自带 docker
 name: e2e
 on:
   push:
@@ -10,7 +11,11 @@ permissions:
   contents: read
 jobs:
   e2e:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

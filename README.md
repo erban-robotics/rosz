@@ -606,7 +606,7 @@ node --test apps/view/web/test/*.test.ts                   # 查看器: 旧存�
 
 前端 (WASM 包, rosz-ui, 查看器前端) 为仓库根的一个 npm workspace, 依赖装在根 `node_modules`, 锁文件为根 `package-lock.json`. WASM 包的 workspace 成员是 `bindings/wasm/pkg` (由 `build.sh` 生成), 所以 `npm install` 前须先 `bindings/wasm/build.sh`. rosz-ui 依赖本地 WASM 包, 查看器前端经 vite alias 与 tsconfig `paths` 直接用 rosz-ui 源码, 改解码或 UI 不用先发版.
 
-互通测试用一次性 jazzy 容器作对端 (不连机器人), 本机在无 ROS 的 venv 里装现编的 wheel 来测. 依赖 docker, cargo, uv. 本地与 CI (`.github/workflows/e2e.yml`, 任意分支推送与 PR 都跑) 用同一个入口, 从全新容器开始, 跑完删容器:
+互通测试用一次性 jazzy 容器作对端 (不连机器人), 本机在无 ROS 的 venv 里装现编的 wheel 来测. wheel 与发版同样经 zig 编 manylinux2014: 进程退出时的段错误只在 zig 编的 wheel 上出现 (见 `bindings/python/src/exit.rs`), 退出用例 (`-k exits`) 因此每次都在发版式 wheel 上跑. 依赖 docker, cargo, uv. 本地与 CI (`.github/workflows/e2e.yml`, 任意分支推送与 PR 都跑, x86_64 与 aarch64 各一遍) 用同一个入口, 从全新容器开始, 跑完删容器:
 
 ```bash
 scripts/jazzy/ci.sh
@@ -616,7 +616,7 @@ ROSZ_JAZZY_PORT=7460 ROSZ_E2E_DIR=/tmp/rosz-e2e-b scripts/jazzy/ci.sh rosz-jazzy
 端口默认 7447, 已被占用时报错退出, 不会误连别的 router. `tests/e2e` 下新增的 `test_*.py` 自动收集. 反复改代码时可留着容器, 分步跑:
 
 ```bash
-scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.13)
+scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.13, 两种架构的包构建时刻不同, 只钉上游版本)
 scripts/jazzy/start.sh                     # 容器内起 rmw_zenohd (7447) 与测试发布端
 scripts/jazzy/e2e.sh                       # 现编 wheel 与 CLI 并跑测试, 改完代码重跑这一步即可
 docker rm -f rosz-jazzy
