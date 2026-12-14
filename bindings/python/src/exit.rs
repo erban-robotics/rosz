@@ -5,6 +5,9 @@
 //! 所以释放 GIL 一律经 [`detach`]: 模块导入时登记的 atexit ([`shut_down`]) 先让在等的都带着 `SystemExit` 回到 Python,
 //! 之后再想释放 GIL 的也抛 `SystemExit`; 时限内回不来的, 完事后就地挂起, 不再回 Python.
 //! Python 回调不在 Rust 栈帧之上跑, 见 [`crate::callback`].
+//!
+//! 阻塞等 future 的一律经 [`block_on`], 可 Ctrl-C. 直接用 [`detach`] 的只有不可打断的: 同步调用 (发布, 登记钩子),
+//! 撤销端点与停采集 (东西已取出, 打断就做不完), 以及自己查信号或退出的等待 (回调线程取待办, 订阅流 `recv`).
 
 use std::future::Future;
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -13,13 +16,14 @@ use std::time::Duration;
 
 use pyo3::exceptions::{PyRuntimeError, PySystemExit};
 use pyo3::prelude::*;
+use rosz_access::Error;
 use tokio::sync::watch;
 
-use crate::RUNTIME;
+use crate::{RUNTIME, to_py_err};
 
 /// 阻塞等待时每隔这么久回到 Python 检查一次 Ctrl-C 与进程退出
 pub(crate) const SIGNAL_POLL: Duration = Duration::from_millis(100);
-/// 退出时最多等阻塞调用返回这么久: 可打断的等待至多 [`SIGNAL_POLL`] 就返回, 打断不了的是建端点之类的短操作
+/// 退出时最多等阻塞调用返回这么久: 经 [`block_on`] 的至多 [`SIGNAL_POLL`] 就返回, 打断不了的是撤销端点, 停采集之类
 const RETURN_TIMEOUT: Duration = Duration::from_secs(2);
 /// 退出时关共享会话的时限
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -41,6 +45,11 @@ static EXITING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::Sender::
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 进程是否已开始退出.
+pub(crate) fn is_exiting() -> bool {
+    state().exiting
 }
 
 /// 异步里等到进程开始退出.
@@ -88,17 +97,23 @@ impl Drop for Attached {
     }
 }
 
-/// 在运行时里跑一个 future, 期间释放 GIL 并定时查 Ctrl-C 与进程退出 (有则取消 future 并抛异常).
-pub(crate) fn block_on_interruptible<F>(py: Python<'_>, future: F) -> PyResult<F::Output>
+/// 阻塞调用的唯一入口: 在运行时里跑 `future`, 期间释放 GIL, 每 [`SIGNAL_POLL`] 查一次 Ctrl-C 与进程退出, 有则取消 future
+/// 并抛 `KeyboardInterrupt` / `SystemExit`; future 的错误按 [`to_py_err`] 映射.
+///
+/// 错误不是 [`Error`] 的 (如采集的 `CollectError`), 或要区分打断与失败的, 让 future 返回 `Ok(原结果)`, 自己再映射.
+pub(crate) fn block_on<T, F>(py: Python<'_>, future: F) -> PyResult<T>
 where
-    F: Future + Send + 'static,
-    F::Output: Send + 'static,
+    F: Future<Output = Result<T, Error>> + Send + 'static,
+    T: Send + 'static,
 {
     let mut handle = RUNTIME.spawn(future);
     loop {
         let poll = || RUNTIME.block_on(async { tokio::time::timeout(SIGNAL_POLL, &mut handle).await });
         let interrupted = match detach(py, poll) {
-            Ok(Ok(joined)) => return joined.map_err(|e| PyRuntimeError::new_err(e.to_string())),
+            Ok(Ok(joined)) => {
+                let output = joined.map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                return output.map_err(|e| to_py_err(py, e));
+            }
             Ok(Err(_)) => py.check_signals(),
             Err(e) => Err(e),
         };

@@ -31,7 +31,7 @@ use super::{
 use crate::call::{CallError, Servers};
 use crate::failure::panic_error;
 use crate::publish::QosProfile;
-use crate::service::{CALL_TIMEOUT_MAX, ClientEndpoint, QUERY_TIMEOUT, SETTLE_TIMEOUT, SrvType, qualify};
+use crate::service::{CALL_TIMEOUT_MAX, ClientEndpoint, QUERY_TIMEOUT, SETTLE_TIMEOUT, SrvType};
 use crate::session::Session;
 use crate::transport::{self, Endpoint, RawSample, RawSubscriber, Transport};
 use crate::{Error, Registry, Value, shm};
@@ -44,6 +44,9 @@ pub const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// 每个 goal 待回调的 feedback 最多这么多条, 再来就丢最旧的
 const FEEDBACK_QUEUE: usize = 256;
+
+/// goal 有结果后最多再等这么久, 等已收到的 feedback 回调完. 回调卡住 (如写满的管道) 时不再等
+const FEEDBACK_DELIVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// feedback 载荷开头: CDR 封装头, 然后是 goal id
 const FEEDBACK_GOAL_ID: std::ops::Range<usize> = 4..20;
@@ -82,7 +85,7 @@ impl Session {
         let ActionType { name: action_type, feedback_message, send_goal, cancel_goal, get_result, .. } =
             ActionType::resolve(&registry, action_type)?;
         let transport = self.transport();
-        let name = qualify(transport, name)?;
+        let name = transport.qualify_service(name)?;
         let endpoint = |endpoint| endpoint_name(&name, endpoint);
 
         let (jobs, pending) = mpsc::channel();
@@ -263,6 +266,7 @@ impl ActionClient {
             accepted_by: OnceLock::new(),
             progress: watch::Sender::new(Progress { status: GoalStatus::Unknown, phase: Phase::Sending }),
             feedback: Mutex::default(),
+            is_delivered: watch::Sender::new(false),
             callbacks: Mutex::new(callbacks),
         });
         inner.routes.goals().insert(id, goal.clone());
@@ -286,6 +290,24 @@ impl GoalHandle {
     /// 没等到终态 server 就下线, 或取不到结果 (见 [`GoalHandle::result`]) 时为 [`GoalStatus::Unknown`]: goal 可能仍在执行.
     pub fn status(&self) -> GoalStatus {
         self.goal.progress.borrow().status
+    }
+
+    /// 已确知 goal 不在执行: 到了终态, 或被拒绝. 为 false 时可能仍在执行 (含 server 下线而没有终态), 还可以取消.
+    pub fn is_settled(&self) -> bool {
+        let progress = self.goal.progress.borrow();
+        let is_rejected = matches!(progress.phase, Phase::Ended(Err(Error::Call(CallError::GoalRejected(_)))));
+        is_rejected || progress.status.is_terminal()
+    }
+
+    /// goal 有了结果时, 等它已收到的 feedback 都回调完, 最多 2 s (回调卡住时不再等). 没有结果 (还没结束, 或以失败结束) 时立即返回.
+    /// 适合要先交出全部 feedback 再交出结果的调用方: 结果可能先于最后几条 feedback 的回调到.
+    pub async fn wait_for_feedback(&self) {
+        if !matches!(self.goal.progress.borrow().phase, Phase::Ended(Ok(_))) {
+            return;
+        }
+        let mut is_delivered = self.goal.is_delivered.subscribe();
+        let _ =
+            tokio::time::timeout(FEEDBACK_DELIVERY_TIMEOUT, is_delivered.wait_for(|is_delivered| *is_delivered)).await;
     }
 
     /// 等到 goal 结束, 给出终态与结果. `timeout` 为 None 时一直等. 可以反复调, 也可以多方同时等.
@@ -393,7 +415,10 @@ fn run_callbacks(registry: &Registry, feedback_message: &str, feedback_topic: &s
             }
             Job::Done(goal) => {
                 let callbacks = std::mem::take(&mut *goal.callbacks());
-                catch_unwind(AssertUnwindSafe(|| callbacks.done.map(|done| done(GoalHandle { goal })))).map(drop)
+                let handle = GoalHandle { goal: goal.clone() };
+                let called = catch_unwind(AssertUnwindSafe(|| callbacks.done.map(|done| done(handle)))).map(drop);
+                goal.is_delivered.send_replace(true);
+                called
             }
         };
         if let Err(panic) = called {
@@ -413,6 +438,8 @@ struct Goal {
     progress: watch::Sender<Progress>,
     /// 待回调的 feedback 载荷
     feedback: Mutex<VecDeque<Vec<u8>>>,
+    /// 有结论前收到的 feedback 与 done 都已回调完 (被接受过的才会有)
+    is_delivered: watch::Sender<bool>,
     /// 调回调时不持这把锁
     callbacks: Mutex<GoalCallbacks>,
 }

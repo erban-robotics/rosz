@@ -23,8 +23,6 @@ use crate::{Failure, print_line};
 
 /// 从开始取消到等到终态最多这么久. 要在 `docker stop` 的 10 s 宽限之内把没有确认的提示写出来
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
-/// goal 结束后最多再等这么久打印已收到的 feedback
-const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(2);
 /// 第一次信号后这么久以内再到的算重复: 终端把信号发给整个进程组, 包装程序 (如 uv run) 可能又转发一次
 const REPEAT_WINDOW: Duration = Duration::from_millis(300);
 const UNCONFIRMED: &str = "取消没有确认, goal 可能仍在执行";
@@ -45,11 +43,7 @@ pub async fn run(session: &Session, target: &Target, json: &Json, timeout: Durat
             }
         }
     };
-    let (done, feedback_printed) = oneshot::channel::<()>();
-    let on_done = Box::new(move |_handle| {
-        let _ = done.send(());
-    });
-    let callbacks = GoalCallbacks { feedback: Some(Arc::new(feedback)), done: Some(on_done) };
+    let callbacks = GoalCallbacks { feedback: Some(Arc::new(feedback)), done: None };
 
     let signals = Signals::new().map_err(|e| Failure::new("signal", format!("不能接管信号, 没有发 goal: {e}")))?;
     let handle = client.start_goal(goal, callbacks)?;
@@ -65,17 +59,15 @@ pub async fn run(session: &Session, target: &Target, json: &Json, timeout: Durat
     };
     if let Some((_, reason)) = &stopped {
         stop(&handle, reason).await;
-    } else if !is_settled(&handle).await {
+    } else if !handle.is_settled() {
         stop(&handle, "没有得到终态").await;
     }
-    if !is_settled(&handle).await {
+    if !handle.is_settled() {
         note(UNCONFIRMED);
     }
 
     let outcome = handle.result(Some(Duration::ZERO)).await;
-    if outcome.is_ok() {
-        let _ = tokio::time::timeout(FEEDBACK_TIMEOUT, feedback_printed).await;
-    }
+    handle.wait_for_feedback().await;
     is_finished.store(true, Ordering::Release);
     match (outcome, stopped) {
         (Ok((status, result)), stopped) => {
@@ -110,12 +102,6 @@ async fn stop(handle: &GoalHandle, reason: &str) {
     }
 }
 
-/// goal 不在执行: 到了终态, 或被拒绝.
-async fn is_settled(handle: &GoalHandle) -> bool {
-    handle.status().is_terminal()
-        || matches!(handle.result(Some(Duration::ZERO)).await, Err(Error::Call(CallError::GoalRejected(_))))
-}
-
 /// 第一次信号交给主流程去取消, 第二次立即退出.
 async fn watch_signals(mut signals: Signals, interrupt: oneshot::Sender<&'static str>, handle: GoalHandle) {
     let name = signals.recv().await;
@@ -127,7 +113,7 @@ async fn watch_signals(mut signals: Signals, interrupt: oneshot::Sender<&'static
             break;
         }
     }
-    if !is_settled(&handle).await {
+    if !handle.is_settled() {
         note(UNCONFIRMED);
     }
     std::process::exit(1);

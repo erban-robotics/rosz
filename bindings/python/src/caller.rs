@@ -2,9 +2,9 @@
 
 use pyo3::prelude::*;
 
-use crate::exit::{block_on_interruptible, detach};
+use crate::RUNTIME;
+use crate::exit::block_on;
 use crate::service::duration;
-use crate::{RUNTIME, to_py_err};
 
 /// 请求的发起方. 由对端自报的 gid 认出, 不能用来做鉴权; 只认得 rosz 的 client, 见 README "发起方".
 #[pyclass(module = "rosz", frozen)]
@@ -29,8 +29,8 @@ impl Caller {
     /// 从现在起监视发起方的会话. 已经下线的, 返回时 `is_gone` 就为 True.
     fn watch(&self, py: Python<'_>) -> PyResult<SessionWatch> {
         let caller = self.inner.clone();
-        let inner = block_on_interruptible(py, async move { caller.watch().await })?;
-        Ok(SessionWatch { inner: Some(inner.map_err(|e| to_py_err(py, e))?) })
+        let inner = block_on(py, async move { caller.watch().await })?;
+        Ok(SessionWatch { inner: Some(inner) })
     }
 
     fn __repr__(&self) -> String {
@@ -72,15 +72,19 @@ impl SessionWatch {
     fn wait(&self, py: Python<'_>, timeout_sec: Option<f64>) -> PyResult<bool> {
         let gone = self.get().gone();
         let Some(timeout) = timeout_sec.map(duration) else {
-            return block_on_interruptible(py, gone).map(|()| true);
+            return block_on(py, async move {
+                gone.await;
+                Ok(true)
+            });
         };
-        block_on_interruptible(py, async move { tokio::time::timeout(timeout, gone).await.is_ok() })
+        block_on(py, async move { Ok(tokio::time::timeout(timeout, gone).await.is_ok()) })
     }
 }
 
 /// action 的 `handle.caller()`.
 pub(crate) fn of_goal(py: Python<'_>, handle: &rosz_access::ServerGoalHandle) -> PyResult<Option<Caller>> {
-    Ok(detach(py, || RUNTIME.block_on(handle.caller()))?.map(Caller::from))
+    let handle = handle.clone();
+    Ok(block_on(py, async move { Ok(handle.caller().await) })?.map(Caller::from))
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

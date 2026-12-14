@@ -123,6 +123,7 @@ impl Calls {
                 call = async { self.pending.lock().await.recv().await } => call,
             }
         };
+        // 不经 block_on: 只在回调线程里跑, 收不到 Ctrl-C; 进程退出由 `exiting()` 结束
         detach(py, || RUNTIME.block_on(next))
     }
 }

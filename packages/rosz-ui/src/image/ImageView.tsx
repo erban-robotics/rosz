@@ -1,6 +1,6 @@
 import { type PointerEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { nanosecondsAt, secondsAt } from '../data-source/clock'
-import { useAxis, useChannelPayloads, useChannels, useDataSource, useDiscontinuity } from '../data-source/react'
+import { useAxis, useChannelPayloads, useChannels, useDataSourceReader, useDiscontinuity } from '../data-source/react'
 import { frameTimesOn } from '../data-source/time-axis'
 import type { ChannelInfo, ImagePayload, Sample } from '../data-source/types'
 import { useClockListener, useClockSelector } from '../playback/use-playback'
@@ -121,7 +121,7 @@ function OverlayNotices({ notices, className = '' }: { notices: string[]; classN
 
 // 叠加层的一帧: 从状态的叠加通道读 (采样轴上没有, 叠加只有接收时刻), 按底图这一帧的采样时刻 (源帧时间戳) 对上
 function OverlayLayer({ overlay, frameTime }: { overlay: OverlayOnStream; frameTime: number }) {
-  const { state } = useDataSource()
+  const { state } = useDataSourceReader()
   const frames = useChannelPayloads<KeypointsFrame | SegmentationFrame>(state, [overlay.channel])
   const frame = overlayFrameAt(frames, frameTime)
   if (!frame) return null
@@ -132,7 +132,7 @@ function OverlayLayer({ overlay, frameTime }: { overlay: OverlayOnStream; frameT
 // 采样时间轴上这一路所显示帧与播放头的偏差 (毫秒, 帧在播放头之前为负); 随时钟直接改文字, 不经React重渲
 function SampleDeviation({ sampleTime }: { sampleTime: bigint }) {
   const { playback } = useViewComposition()
-  const { zero } = useDataSource()
+  const { zero } = useDataSourceReader()
   const textRef = useRef<HTMLSpanElement>(null)
   useClockListener(playback.clock, (time) => {
     if (!textRef.current) return
@@ -151,7 +151,7 @@ type Painted = { width: number; height: number; depth: { data: Uint16Array } | n
  * 视频不逐样本解: 给`videoPlan` (关键帧到目标帧的样本), 由这一路的视频解码器按序喂, 只画目标帧; 此时`payload`不用.
  */
 function useDecodedCanvas(payload: ImagePayload | undefined, videoPlan: Sample<ImagePayload>[] | null, isActive: boolean) {
-  const { state } = useDataSource()
+  const { state } = useDataSourceReader()
   const discontinuity = useDiscontinuity(state)
   const colorRef = useRef<HTMLCanvasElement>(null)
   const depthRef = useRef<HTMLCanvasElement>(null)
@@ -356,7 +356,7 @@ function latestKey(sample: Sample | null) {
  */
 function StreamGrid({ channels, overlays, isActive }: { channels: ChannelInfo[]; overlays: OverlayOnStream[]; isActive: boolean }) {
   const { playback } = useViewComposition()
-  const { state, zero } = useDataSource()
+  const { state, zero } = useDataSourceReader()
   const axis = useAxis(state)
   const isLive = state.mode() === 'live'
   const panelId = useId()

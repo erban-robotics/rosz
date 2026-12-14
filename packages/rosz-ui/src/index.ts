@@ -14,7 +14,13 @@ export type {
   TimeAxis,
   TimeRange,
 } from './data-source/types'
-export { createDataSourceState, type DataSourceOptions, type DataSourceState } from './data-source/state'
+export {
+  createDataSourceState,
+  type DataSourceOptions,
+  type DataSourceReader,
+  type DataSourceState,
+  type DataSourceWriter,
+} from './data-source/state'
 export { nanosecondsAt, type PlaybackClock, secondsAt } from './data-source/clock'
 export { compareTimes, type FrameTimes, frameTimesOn, onAxis, WHOLE_TIMELINE } from './data-source/time-axis'
 export {

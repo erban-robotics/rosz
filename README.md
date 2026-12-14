@@ -553,6 +553,8 @@ rz.add_msg_dirs(["/opt/erban_interfaces"])   # 追加 .msg / .srv / .action 目�
 
 两个环境变量只在建会话时读, 共享会话已有之后再改不起作用, 也不会重建. 共享会话不用关, 进程退出时自动关. 要隔离大流量的另开 `connect()`.
 
+会阻塞的 rosz 调用 (`connect()` 与 `rosz.shared()` 的连接, 建端点, 订阅, 缓存与 TF, 各种等待, 服务与 action 调用) 都在等待中释放 GIL, 可 Ctrl-C (抛 `KeyboardInterrupt`), 进程退出时也会返回. 被打断时调用立即返回, 但建连与声明在后台线程里照样做完, 做完后随即撤销; 所以打断后立刻重连, 旧会话可能还在后台建立, 两者短暂并存. `rosz.shared()` 被打断后下次调用重新连接. Ctrl-C 只打断主线程的等待. 例外是 `destroy()` 与采集的 `stop()`: 撤销与封口要做完, 不打断.
+
 进程退出时 (Python 的 atexit, 在非守护线程都结束之后), rosz 先让还停在阻塞调用里的守护线程返回 (抛 `SystemExit`, 线程静默结束), 再关共享会话, 对 `connect()` 的会话同样管用, 不清理也不会段错误. 这之后 (包括在 import rosz 之前登记的 atexit 函数里) 不能再用 rosz 收发. 退出不等正在跑的服务 callback 与 action handler, 也不调 `on_cancel` 登记的函数, 服务与 action 的调用方得到 `ServerLost`; 要等就先 `destroy()`. 自己发出的 goal 不会因此取消, 见 action client. 非守护线程停在没有时限的 rosz 调用里时, Python 会一直等它, 到不了这一步.
 
 按彩色像素查深度只支持深度已对齐到彩色 (视场相同, 分辨率成同一整数倍, 最近邻换算); 未对齐需内外参投影, 不做. 取消息的预期内失败用返回值, 服务与 action 调用失败抛 `rosz.CallError`, 查不到变换抛 `rosz.TransformError`; 另外只有程序错误 (话题不存在抛 `rosz.TopicNotFound`, 带 `candidates`) 与连接失败 (`ConnectionError`) 抛异常.
@@ -568,13 +570,13 @@ if let Some(msg) = session.latest("/joint_states", std::time::Duration::from_sec
 
 发布: `session.create_publisher("std_msgs/msg/String", "/chatter", QosProfile::default()).await?`, 再 `publisher.publish(&value)?` (`Value` 值树, 校验不过为 `Error::Encode`).
 
-服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `result(Some(时限)).await`, `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; `client.start_goal(goal, 回调)?` 不等接受应答就给出句柄, 不会自动取消, 配合 `handle.cancel_until_settled().await` (取消到有结论) 与 `result` 可以在任何时候取消并确认停下; 回调在自有线程里跑; tokio 运行时要一直开着. 指定节点名用 `Session::open_as(节点名, router, domain, Registry::builtin())`, 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`. 在线的服务与 action 及其类型用 `session.services()` 与 `session.actions()`.
+服务: `session.create_service("std_srvs/srv/SetBool", "/enable", ServiceOptions::default(), |request, response| Ok(response)).await?` (handler 为 `Fn(请求, 零值应答) -> Result<应答, BoxError>`, 跑在服务自有的工作线程; 失败语义同 Python, 由 `ServiceOptions::failure` 的 `on_failure` 定应答, `report` 定上报, 默认 `tracing` 记 warn; `service.close(时限)` 同 Python 的 `destroy`); `session.create_client(类型, 名).await?` 后 `client.wait_for_service(Some(超时)).await` (bool), `client.call(&value, Some(超时)).await?` (失败为 `Error::Call(CallError)`, 三种与 Python 相同, 应答解不了为 `Error::Decode`; `error.is_outcome_unknown()` 为 true 时已发出而结论未知, 为 false 时什么都没发出或确知没有执行). action server: `session.create_action_server("包/action/类型", "/名", ActionServerOptions::default(), |goal, handle| Ok(Outcome::Succeeded(result))).await?` (handler 为 `Fn(目标, ServerGoalHandle) -> Result<Outcome, BoxError>`, 语义同 Python, `accept` / `result_timeout` / `failure` 在选项里; `handle.on_cancel(Some(Box::new(|| Ok(()))))`, 在登记的函数里再登记会 panic; `server.close(时限)` 同 `destroy`; drop 即取消并撤销, 不等). action client: `session.create_action_client("包/action/类型", "/名").await?` 后 `client.call(goal, Some(时限), feedback).await?` 给出 `(GoalStatus, Value)`, `client.send_goal(goal, Some(时限), GoalCallbacks { feedback, done }).await?` 给出 `GoalHandle` (`status()`, `is_settled()` (到了终态或被拒绝, 确知不在执行), `result(Some(时限)).await`, `wait_for_feedback().await` (有结果后等已收到的 feedback 回调完, 最多 2 s), `cancel(时限).await`). 语义同 Python, 区别: 取消应答给出 `CancelOutcome` (四种应答分开); 拒绝为 `CallError::GoalRejected`, 超时为 `CallError::GoalTimeout` (`cancel` 为取消的结论); 中途 drop `call` 或 `send_goal` 的 future (如 `select!`) 即在后台取消, 再 `client.wait_for_cancels(时限).await` 等结论; `handle.abandon()` 主动放弃; `client.start_goal(goal, 回调)?` 不等接受应答就给出句柄, 不会自动取消, 配合 `handle.cancel_until_settled().await` (取消到有结论) 与 `result` 可以在任何时候取消并确认停下; 回调在自有线程里跑; tokio 运行时要一直开着. 指定节点名用 `Session::open_as(节点名, router, domain, Registry::builtin())`, 追加类型目录用 `session.add_msg_dirs(目录)`, 要与自己建的端点用同一份定义时用 `session.snapshot()` (同一连接, 注册表固定), 关闭连接用 `session.close().await`. 在线的服务与 action 及其类型用 `session.services()` 与 `session.actions()`.
 
 缓存订阅: `session.cache("/joint_states", 10).await?` 后 `cache.latest()`, `cache.history(5)`, `cache.wait_newer(stamp_ns, 超时).await?`, 语义同 Python, 消息为 `Arc<Message>`, 参数不合法或类型取不到 stamp 为 `Error::InvalidArgument`. 会话 `close()` 后缓存里的仍可取, 不再收新的.
 
 TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超时).await?` (最新用 `None`), 语义同 Python, 返回 `TransformStamped` 结构体 (`transform` 有 `transform_point`, `transform_pose`, `as_matrix`; `to_value` / `from_value` 与值树互转), 查不到为 `Error::Transform(TransformError)`.
 
-`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值.
+`rosz_decode::Registry` 可单独用: `Registry::builtin()` 含全部内置类型, `add_dir` 运行时追加 (`.msg`, `.srv` 与 `.action`; `包/srv/X` 登记为 `X_Request`, `X_Response` 与只用于算 hash 的 `X_Event`, `X`; `包/action/X` 登记为 `X_Goal`, `X_Result`, `X_Feedback`, `X_FeedbackMessage`, `X_SendGoal` 与 `X_GetResult` 两个服务, 以及只用于算 hash 的 `X`), `zero_value(类型)` 为零值, `decode(类型, CDR)` 出保持字段顺序的值树 (`uint8[]` 零拷贝), `encode(类型, &值树)` 反向编码为 CDR (按定义收窄与校验, 宽松输入: 整数 `I64`/`U64`, 浮点 `F64`, 数组 `List` 或数值数组), `coerce(字段类型, &值)` 按编码的规则校验收窄单个值, `rihs01(类型)` 由定义算 type hash, `Constant::parse` 给出常量的值. `json` 开关下 `request::to_message(&registry, 类型, &json)` 把 JSON 按定义转成值树 (各层消息缺的字段填零值, 其余由编码校验), 命令行与查看器的写操作用它, `rosz_access::to_message` 同此.
 
 ## 浏览器 (WASM)
 
@@ -601,12 +603,12 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 228 个消息, 71 个服务 (各含请求/应答/事件) 与 22 个 action (各含全部派生类型) RIHS01 对照 rosidl
 bindings/wasm/build.sh && node --test bindings/wasm/test/decode.test.mjs
 npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + eslint + vitest
-node --test apps/view/web/test/*.test.ts                   # 查看器: 旧存储的迁移, 专注模式, 操作的确认与点选的消息 (Node 24+, 直接跑 TypeScript)
+node --test apps/view/web/test/*.test.ts                   # 查看器: 旧存储的迁移, 专注模式, 操作的确认与点选的消息, 订阅账本, MarkerArray 限速队列 (Node 24+, 直接跑 TypeScript)
 ```
 
 前端 (WASM 包, rosz-ui, 查看器前端) 为仓库根的一个 npm workspace, 依赖装在根 `node_modules`, 锁文件为根 `package-lock.json`. WASM 包的 workspace 成员是 `bindings/wasm/pkg` (由 `build.sh` 生成), 所以 `npm install` 前须先 `bindings/wasm/build.sh`. rosz-ui 依赖本地 WASM 包, 查看器前端经 vite alias 与 tsconfig `paths` 直接用 rosz-ui 源码, 改解码或 UI 不用先发版.
 
-互通测试用一次性 jazzy 容器作对端 (不连机器人), 本机在无 ROS 的 venv 里装现编的 wheel 来测. 依赖 docker, cargo, uv. 本地与 CI (`.github/workflows/e2e.yml`, 任意分支推送与 PR 都跑) 用同一个入口, 从全新容器开始, 跑完删容器:
+互通测试用一次性 jazzy 容器作对端 (不连机器人), 本机在无 ROS 的 venv 里装现编的 wheel 来测. wheel 与发版同样经 zig 编 manylinux2014: 进程退出时的段错误只在 zig 编的 wheel 上出现 (见 `bindings/python/src/exit.rs`), 退出用例 (`-k exits`) 因此每次都在发版式 wheel 上跑. 依赖 docker, cargo, uv. 本地与 CI (`.github/workflows/e2e.yml`, 任意分支推送与 PR 都跑, x86_64 与 aarch64 各一遍) 用同一个入口, 从全新容器开始, 跑完删容器:
 
 ```bash
 scripts/jazzy/ci.sh
@@ -616,7 +618,7 @@ ROSZ_JAZZY_PORT=7460 ROSZ_E2E_DIR=/tmp/rosz-e2e-b scripts/jazzy/ci.sh rosz-jazzy
 端口默认 7447, 已被占用时报错退出, 不会误连别的 router. `tests/e2e` 下新增的 `test_*.py` 自动收集. 反复改代码时可留着容器, 分步跑:
 
 ```bash
-scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.13)
+scripts/jazzy/setup.sh                     # 起容器 rosz-jazzy (宿主网络, 镜像按摘要钉住, apt 源为 ROS 快照, 钉 rmw_zenoh_cpp 0.2.13, 两种架构的包构建时刻不同, 只钉上游版本)
 scripts/jazzy/start.sh                     # 容器内起 rmw_zenohd (7447) 与测试发布端
 scripts/jazzy/e2e.sh                       # 现编 wheel 与 CLI 并跑测试, 改完代码重跑这一步即可
 docker rm -f rosz-jazzy

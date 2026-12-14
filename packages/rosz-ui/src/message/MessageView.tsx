@@ -1,7 +1,7 @@
 import { ChevronRight } from 'lucide-react'
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { nanosecondsAt } from '../data-source/clock'
-import { useDataSource } from '../data-source/react'
+import { useDataSourceReader } from '../data-source/react'
 import type { ChannelInfo, MessagePayload, Sample } from '../data-source/types'
 import { useClockSelector } from '../playback/use-playback'
 import { useViewComposition } from '../views/view-context'
@@ -133,7 +133,7 @@ function decode(rosz: NonNullable<ReturnType<typeof loadedRosz>>, type: string, 
  * 中间的 (如200Hz话题一帧内到的多条) 直接跳过; 样本没换就不重解. 首次用到时等WASM加载完再解.
  */
 function useDecodedAt(channel: ChannelInfo, time: () => bigint, placeholder: () => string): Shown {
-  const { state } = useDataSource()
+  const { state } = useDataSourceReader()
   const [shown, setShown] = useState<Shown>({ kind: 'none', text: '' })
   const timeRef = useRef(time)
   const placeholderRef = useRef(placeholder)
@@ -323,7 +323,7 @@ function UndecodableChannel({ channel }: { channel: ChannelInfo }) {
  */
 export function MessageView({ channels, variant = 'tree' }: { channels: ChannelInfo[]; variant?: MessageVariant }) {
   const { playback } = useViewComposition()
-  const { state, zero } = useDataSource()
+  const { state, zero } = useDataSourceReader()
   const isLive = state.mode() === 'live'
   const panelId = useId()
   const messages = useMemo(() => channels.filter((channel) => channel.kind === 'message'), [channels])

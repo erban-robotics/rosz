@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { secondsAt, type PlaybackClock } from '../data-source/clock'
 import type { DataSource } from '../data-source/react'
+import type { DataSourceReader } from '../data-source/state'
 import { type PlaybackState, usePlaybackStore } from './store'
 
 export type { PlaybackClock } from '../data-source/clock'
@@ -77,7 +78,7 @@ export function usePlayback(): Playback {
  * 实时查看的播放时钟: 播放头为状态里已收到的最大接收时刻 (见`DataSourceState.latestReceiveTime`), 每个动画帧跟上, 无额外延迟;
  * 总长随之增长. 实时没有播放, 跳转与倍速, 返回值里的这些操作不改时刻. 与`usePlayback`二选一, 一页只挂一处.
  */
-export function useLivePlayback({ state, zero }: DataSource): Playback {
+export function useLivePlayback({ state, zero }: DataSource<DataSourceReader>): Playback {
   useLayoutEffect(() => {
     usePlaybackStore.getState().resetPlayback()
     let handle = 0

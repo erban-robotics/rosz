@@ -13,6 +13,7 @@ import {
   createDataSourceState,
   decodeImage,
   type DataSource,
+  type DataSourceWriter,
   HintProvider,
   loadRosz,
   type Sample,
@@ -101,7 +102,7 @@ async function loadCapture(): Promise<Track[]> {
 }
 
 // 按录制的接收时刻节奏循环追加; 接收时刻平移到本机当前时刻
-function startReplay(dataSource: DataSource, tracks: Track[]) {
+function startReplay(dataSource: DataSource<DataSourceWriter>, tracks: Track[]) {
   const origin = tracks.flatMap((track) => track.records.map((record) => record.receive)).reduce((a, b) => (a < b ? a : b))
   const end = tracks.flatMap((track) => track.records.map((record) => record.receive)).reduce((a, b) => (a > b ? a : b))
   const span = end - origin + 1n
@@ -135,7 +136,7 @@ function startReplay(dataSource: DataSource, tracks: Track[]) {
 }
 
 // 离线: 帧时刻表进目录, 需求窗口一变就把窗口所在的1秒块 (含窗口起点前最近一条) 写成一段; 消息一次写全
-function startOffline(dataSource: DataSource, tracks: Track[]) {
+function startOffline(dataSource: DataSource<DataSourceWriter>, tracks: Track[]) {
   const { state } = dataSource
   const toSample = (track: Track, record: Record): Sample => ({
     receiveTime: record.receive,

@@ -31,7 +31,7 @@ use super::{
 use crate::caller::Caller;
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::publish::{Publisher, QosProfile};
-use crate::service::{Request, Responder, ServerEndpoint, encode_response, qualify};
+use crate::service::{Request, Responder, ServerEndpoint, encode_response};
 use crate::session::Session;
 use crate::transport::WeakTransport;
 use crate::{Error, Registry, Value, now_ns, shm};
@@ -95,7 +95,7 @@ impl Session {
         let registry = session.registry();
         let action = ActionType::resolve(&registry, action_type)?;
         let transport = session.transport();
-        let name = qualify(transport, name)?;
+        let name = transport.qualify_service(name)?;
         let endpoint = |endpoint| endpoint_name(&name, endpoint);
 
         // send_goal 最后建: 它在就是 server 已齐备

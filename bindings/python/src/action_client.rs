@@ -15,11 +15,11 @@ use rosz_access::{CANCEL_TIMEOUT, CancelOutcome, Error, GoalCallbacks, GoalStatu
 use tokio::sync::oneshot;
 
 use crate::callback::{self, CallbackThreads, Invocation};
-use crate::exit::{block_on_interruptible, detach};
+use crate::exit::{block_on, detach};
 use crate::message::MessageType;
 use crate::service::duration;
 use crate::value::to_value;
-use crate::{RUNTIME, Session, to_py_err};
+use crate::{Session, to_py_err};
 
 const UUID_TYPE: &str = "unique_identifier_msgs/msg/UUID";
 /// `send_goal` 默认等接受应答多久, 秒. server 该立即应答, 同现场 rclpy client 的查询超时
@@ -116,8 +116,11 @@ pub(crate) fn create_client(
         uuid_type: MessageType::get(py, &registry, UUID_TYPE)?,
         threads: CallbackThreads::start(py, &format!("rosz {action_name} client"), 1)?,
     };
-    let create = || RUNTIME.block_on(session.create_action_client(action_type, action_name));
-    let client = detach(py, create)?.map_err(|e| to_py_err(py, e))?;
+    let create = {
+        let (session, action_type, action_name) = (session.clone(), action_type.to_owned(), action_name.to_owned());
+        async move { session.create_action_client(&action_type, &action_name).await }
+    };
+    let client = block_on(py, create)?;
     Ok(ActionClient { inner: Mutex::new(Some(client)), shared: Arc::new(shared) })
 }
 
@@ -139,7 +142,7 @@ impl Drop for Unclaimed {
     }
 }
 
-/// 同 [`block_on_interruptible`], 被打断则等放弃了的 goal 的取消有结论 (最多 [`CANCEL_TIMEOUT`]) 再抛出.
+/// 同 [`block_on`], 被打断则等放弃了的 goal 的取消有结论 (最多 [`CANCEL_TIMEOUT`]) 再抛出.
 fn block_on_goal<T: Send + 'static>(
     py: Python<'_>,
     client: rosz_access::ActionClient,
@@ -147,19 +150,20 @@ fn block_on_goal<T: Send + 'static>(
 ) -> PyResult<T> {
     // 随 future 或它的结果一起 drop, 排在它们之后, 此时 goal 已放弃
     let (undropped, dropped) = oneshot::channel::<()>();
+    // 外层 Ok 包住结果: 外层的错误就只有打断
     let guarded = async move {
         let undropped = undropped;
         let output = future.await;
-        (output, undropped)
+        Ok((output, undropped))
     };
-    let waited = block_on_interruptible(py, guarded);
+    let waited = block_on(py, guarded);
     let (output, _) = waited.inspect_err(|_| {
         let settle = async move {
             let _ = dropped.await;
-            client.wait_for_cancels(CANCEL_TIMEOUT).await
+            Ok(client.wait_for_cancels(CANCEL_TIMEOUT).await)
         };
         // 再次被打断就不等了, 抛出的仍是第一次的
-        let _ = block_on_interruptible(py, settle);
+        let _ = block_on(py, settle);
     })?;
     output.map_err(|e| to_py_err(py, e))
 }
@@ -184,7 +188,7 @@ impl ActionClient {
     #[pyo3(signature = (timeout_sec=None))]
     fn wait_for_server(&self, py: Python<'_>, timeout_sec: Option<f64>) -> PyResult<bool> {
         let client = self.client()?;
-        block_on_interruptible(py, async move { client.wait_for_server(timeout_sec.map(duration)).await })
+        block_on(py, async move { Ok(client.wait_for_server(timeout_sec.map(duration)).await) })
     }
 
     /// 现在有没有 server.
@@ -311,8 +315,8 @@ impl GoalHandle {
     #[pyo3(signature = (timeout_sec=None))]
     fn result<'py>(&self, py: Python<'py>, timeout_sec: Option<f64>) -> PyResult<(i8, Bound<'py, PyAny>)> {
         let handle = self.inner.clone();
-        let outcome = block_on_interruptible(py, async move { handle.result(timeout_sec.map(duration)).await })?;
-        self.shared.outcome(py, outcome.map_err(|e| to_py_err(py, e))?)
+        let outcome = block_on(py, async move { handle.result(timeout_sec.map(duration)).await })?;
+        self.shared.outcome(py, outcome)
     }
 
     /// 请求取消, 等 server 应答. 只有 server 接受了这次请求才返回 True. 接受不等于已停下, 停下与否看 `result()`.
@@ -323,8 +327,8 @@ impl GoalHandle {
     #[pyo3(signature = (timeout_sec=CANCEL_TIMEOUT_SEC))]
     fn cancel(&self, py: Python<'_>, timeout_sec: f64) -> PyResult<bool> {
         let handle = self.inner.clone();
-        let canceled = block_on_interruptible(py, async move { handle.cancel(duration(timeout_sec)).await })?;
-        Ok(canceled.map_err(|e| to_py_err(py, e))? == CancelOutcome::Canceling)
+        let canceled = block_on(py, async move { handle.cancel(duration(timeout_sec)).await })?;
+        Ok(canceled == CancelOutcome::Canceling)
     }
 
     fn __repr__(&self) -> String {

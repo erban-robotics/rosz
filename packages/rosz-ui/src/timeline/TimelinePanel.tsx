@@ -16,6 +16,7 @@ import {
   type TimeView,
   zoomView,
 } from './timeline'
+import { IDLE_DRAG, reduceTimelineDrag, type TimelineDrag, type TimelineDragEvent } from './timeline-drag'
 import { fractionOf, GUTTER_CLASS, GUTTER_WIDTH, ROW_CLASS } from './timeline-layout'
 import { type Playback, useClockListener } from '../playback/use-playback'
 import type { QualityCheckEvent, TaskEvent } from './events'
@@ -23,8 +24,6 @@ import { usePlaybackStore } from '../playback/store'
 
 const ZOOM_BUTTON_FACTOR = 2
 const WHEEL_ZOOM_SENSITIVITY = 0.002
-// 按下后移动超过该像素数算拖选放大, 否则算点击跳转
-const DRAG_THRESHOLD_PIXELS = 4
 const MINIMUM_TICK_SPACING_PIXELS = 80
 // ResizeObserver首次回调前 (及jsdom里) 的轨道宽度
 const DEFAULT_TRACK_WIDTH_PIXELS = 1000
@@ -91,9 +90,8 @@ export function TimelinePanel({
   const [trackWidth, setTrackWidth] = useState(DEFAULT_TRACK_WIDTH_PIXELS)
   const scrollRef = useRef<HTMLDivElement>(null)
   const rulerTrackRef = useRef<HTMLDivElement>(null)
-  const dragRef = useRef<{ x: number; time: number; isSelecting: boolean } | null>(null)
-  const isScrubbingRef = useRef(false)
-  const overviewDragRef = useRef<number | null>(null)
+  // 进行中的拖拽放ref: 连续的指针事件之间不等重渲; 框选区间另存一份state供渲染
+  const dragRef = useRef<TimelineDrag>(IDLE_DRAG)
 
   const playheadRef = useRef<HTMLDivElement>(null)
   const overviewPlayheadRef = useRef<HTMLDivElement>(null)
@@ -161,51 +159,47 @@ export function TimelinePanel({
     setStoredView(zoomView(view, anchor, factor, duration))
   }
 
+  // 拖拽交给纯状态机 (见`timeline-drag.ts`), 这里只把指针事件换成时刻并执行结果
+  function dispatch(event: TimelineDragEvent) {
+    const result = reduceTimelineDrag(dragRef.current, event, { view, duration })
+    dragRef.current = result.drag
+    setSelection(result.drag.kind === 'track' ? result.drag.selection : null)
+    if (result.seek !== undefined) playback.seek(result.seek)
+    if (result.view) setStoredView(result.view)
+  }
+
+  // 主键按下才开始拖拽, 并捕获指针 (拖出区域也收得到后续事件)
+  function capturePrimary(event: PointerEvent<HTMLElement>) {
+    if (event.button !== 0) return false
+    event.currentTarget.setPointerCapture?.(event.pointerId)
+    return true
+  }
+
   // 轨道上: 点击跳转, 拖选放大
   const trackHandlers: TrackHandlers = {
     onPointerDown: (event) => {
-      if (event.button !== 0) return
-      event.currentTarget.setPointerCapture?.(event.pointerId)
-      dragRef.current = { x: event.clientX, time: timeAt(event.clientX), isSelecting: false }
+      if (capturePrimary(event)) dispatch({ type: 'trackDown', x: event.clientX, time: timeAt(event.clientX) })
     },
     onPointerMove: (event) => {
       const time = timeAt(event.clientX)
       setHoverTime(time)
-      const drag = dragRef.current
-      if (!drag) return
-      if (Math.abs(event.clientX - drag.x) > DRAG_THRESHOLD_PIXELS) drag.isSelecting = true
-      if (drag.isSelecting) setSelection({ start: Math.min(drag.time, time), end: Math.max(drag.time, time) })
+      dispatch({ type: 'trackMove', x: event.clientX, time })
     },
-    onPointerUp: (event) => {
-      const drag = dragRef.current
-      dragRef.current = null
-      if (!drag) return
-      if (drag.isSelecting) {
-        const time = timeAt(event.clientX)
-        setStoredView(clampView({ start: Math.min(drag.time, time), end: Math.max(drag.time, time) }, duration))
-        setSelection(null)
-      } else {
-        playback.seek(timeAt(event.clientX))
-      }
-    },
+    onPointerUp: (event) => dispatch({ type: 'trackUp', time: timeAt(event.clientX) }),
     onPointerLeave: () => setHoverTime(null),
   }
 
   // 标尺: 按下即跳, 拖动连续跳 (擦洗)
   const rulerHandlers = {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return
-      event.currentTarget.setPointerCapture?.(event.pointerId)
-      isScrubbingRef.current = true
-      playback.seek(timeAt(event.clientX))
+      if (capturePrimary(event)) dispatch({ type: 'rulerDown', time: timeAt(event.clientX) })
     },
     onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
-      setHoverTime(timeAt(event.clientX))
-      if (isScrubbingRef.current) playback.seek(timeAt(event.clientX))
+      const time = timeAt(event.clientX)
+      setHoverTime(time)
+      dispatch({ type: 'rulerMove', time })
     },
-    onPointerUp: () => {
-      isScrubbingRef.current = false
-    },
+    onPointerUp: () => dispatch({ type: 'rulerUp' }),
     onPointerLeave: () => setHoverTime(null),
   }
 
@@ -216,24 +210,10 @@ export function TimelinePanel({
   }
   const overviewHandlers = {
     onPointerDown: (event: PointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0 || duration <= 0) return
-      event.currentTarget.setPointerCapture?.(event.pointerId)
-      const time = overviewTime(event)
-      const span = view.end - view.start
-      const offset = time >= view.start && time <= view.end ? time - view.start : span / 2
-      overviewDragRef.current = offset
-      setStoredView(clampView({ start: time - offset, end: time - offset + span }, duration))
+      if (duration > 0 && capturePrimary(event)) dispatch({ type: 'overviewDown', time: overviewTime(event) })
     },
-    onPointerMove: (event: PointerEvent<HTMLDivElement>) => {
-      const offset = overviewDragRef.current
-      if (offset === null) return
-      const time = overviewTime(event)
-      const span = view.end - view.start
-      setStoredView(clampView({ start: time - offset, end: time - offset + span }, duration))
-    },
-    onPointerUp: () => {
-      overviewDragRef.current = null
-    },
+    onPointerMove: (event: PointerEvent<HTMLDivElement>) => dispatch({ type: 'overviewMove', time: overviewTime(event) }),
+    onPointerUp: () => dispatch({ type: 'overviewUp' }),
   }
 
   function toggleGroup(key: string) {

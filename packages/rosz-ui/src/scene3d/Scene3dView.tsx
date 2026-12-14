@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useMemo, useState } from 'react'
-import { useAxis, useCatalog, useChannels, useDataSource, useDiscontinuity } from '../data-source/react'
+import { useAxis, useCatalog, useChannels, useDataSourceReader, useDiscontinuity } from '../data-source/react'
 import { WHOLE_TIMELINE } from '../data-source/time-axis'
-import type { DataSourceState } from '../data-source/state'
+import type { DataSourceReader } from '../data-source/state'
 import type { ChannelInfo } from '../data-source/types'
 import { loadedRosz, loadRosz, type Rosz } from '../message/rosz'
 import type { PlaybackClock } from '../playback/use-playback'
@@ -75,9 +75,9 @@ function RotationInput({ rotation, onChange }: { rotation: number; onChange: (ro
 
 type Build = ReturnType<typeof buildSceneLayer>
 // 按数据源, 通道缓存换算结果
-const buildCache = new WeakMap<DataSourceState, Map<string, { stamp: string; info: ChannelInfo; build: Build }>>()
+const buildCache = new WeakMap<DataSourceReader, Map<string, { stamp: string; info: ChannelInfo; build: Build }>>()
 
-function buildsOf(state: DataSourceState) {
+function buildsOf(state: DataSourceReader) {
   let builds = buildCache.get(state)
   if (!builds) {
     builds = new Map()
@@ -159,7 +159,7 @@ export function Scene3dView({
   const isTopView = projection === 'top'
   const [ownRotation, setOwnRotation] = useState(0)
   const shownRotation = rotation ?? ownRotation
-  const { state, zero } = useDataSource()
+  const { state, zero } = useDataSourceReader()
   const axis = useAxis(state)
   const discontinuity = useDiscontinuity(state)
   const catalog = useCatalog(state)

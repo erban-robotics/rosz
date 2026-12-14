@@ -9,6 +9,8 @@ mod hash;
 pub mod media;
 pub mod msg;
 mod registry;
+#[cfg(feature = "json")]
+pub mod request;
 mod schema;
 pub mod srv;
 mod value;

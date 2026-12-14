@@ -17,7 +17,7 @@ rm -f /etc/apt/sources.list.d/ros2.sources
 echo 'deb [trusted=yes] $snapshot noble main' > /etc/apt/sources.list.d/ros-snapshot.list
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades \
-  ros-jazzy-rmw-zenoh-cpp=0.2.13-1noble.20261104.171211 ros-jazzy-test-msgs ros-jazzy-common-interfaces \
+  "ros-jazzy-rmw-zenoh-cpp=0.2.13-1noble*" ros-jazzy-test-msgs ros-jazzy-common-interfaces \
   ros-jazzy-tf2-msgs ros-jazzy-audio-common-msgs ros-jazzy-rosidl-default-generators ros-jazzy-ament-cmake build-essential \
   python3-numpy python3-pil python3-zstandard ros-jazzy-nav2-msgs ros-jazzy-map-msgs >/dev/null
 # erban 自定义类型: 用仓库内 .msg 现编一个包, 供金样本与发布用

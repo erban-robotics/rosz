@@ -104,21 +104,10 @@ impl TfBuffer {
         }
         let frames = &self.inner.frames;
         let lookup = || frames.lookup(target_frame, source_frame, time_ns);
-        let found = tokio::time::timeout(timeout, async {
-            loop {
-                let changed = frames.changed.notified();
-                tokio::pin!(changed);
-                // 先登记再查, 查的同时到的也会唤醒
-                changed.as_mut().enable();
-                if let Ok(found) = lookup() {
-                    return found;
-                }
-                changed.await;
-            }
-        });
-        match found.await {
-            Ok(found) => Ok(found),
-            Err(_) => Ok(lookup()?),
+        match transport::until(&frames.changed, Some(timeout), || lookup().ok()).await {
+            Some(found) => Ok(found),
+            // 到时限仍查不到: 再查一次取原因
+            None => Ok(lookup()?),
         }
     }
 }

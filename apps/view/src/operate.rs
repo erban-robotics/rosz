@@ -1,5 +1,8 @@
 //! 查看器的写操作: 发布, 调服务, 发与取消 goal, 以及为此要的查询.
 //!
+//! op 名以 [`Request::parse`] 为准. goal 状态名为 [`GoalStatus::name`] 加上后端合成的 [`REJECTED_STATUS`],
+//! 其在页面上的说明在 `apps/view/protocol.json` 的 `goalStatuses`, 单测核对两边一致.
+//!
 //! 请求都是文本帧, 带本连接内不重复的 `id`, 回应带同一个 `id`. 消息内容 (`json` `feedback` `result`) 一律是 JSON 文本,
 //! 不是 JSON 值: 浏览器解析后再写出会丢掉 64 位整数的精度.
 //!
@@ -27,10 +30,11 @@ use rosz_access::{
     QosProfile, Registry, Session, Value, to_message,
 };
 use serde_json::{Value as Json, json};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-const OPERATIONS: [&str; 6] = ["listTargets", "fillMessage", "publish", "call", "sendGoal", "cancelGoal"];
+/// goal 被拒绝时 `goalEnd` 的状态名, 不在 [`GoalStatus`] 之内
+const REJECTED_STATUS: &str = "REJECTED";
 /// 一个连接上还没应答的请求数上限 (goal 另计)
 const REQUEST_LIMIT: usize = 32;
 /// 一个连接上没停下的 goal 数上限
@@ -44,11 +48,34 @@ const SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(2);
 const SUBSCRIPTION_POLL: Duration = Duration::from_millis(50);
 /// 查 goal 状态, 发 feedback 的间隔
 const GOAL_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
-/// goal 结束后最多再等这么久收完 feedback
-const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 写操作的请求, 见模块文档的表.
+#[derive(Clone, Copy)]
+enum Request {
+    ListTargets,
+    FillMessage,
+    Publish,
+    Call,
+    SendGoal,
+    CancelGoal,
+}
+
+impl Request {
+    fn parse(op: &str) -> Option<Request> {
+        match op {
+            "listTargets" => Some(Request::ListTargets),
+            "fillMessage" => Some(Request::FillMessage),
+            "publish" => Some(Request::Publish),
+            "call" => Some(Request::Call),
+            "sendGoal" => Some(Request::SendGoal),
+            "cancelGoal" => Some(Request::CancelGoal),
+            _ => None,
+        }
+    }
+}
 
 pub fn is_operation(op: &str) -> bool {
-    OPERATIONS.contains(&op)
+    Request::parse(op).is_some()
 }
 
 struct Failure {
@@ -229,10 +256,10 @@ impl Operations {
         let content = parse(field(request, "json")?)?;
         let client = self.session.create_client(type_name, name).await?;
         let message = to_message(&self.session.registry(), &format!("{}_Request", client.srv_type()), &content)?;
-        let response = client.call(&message, Some(timeout)).await.map_err(|error| Failure {
-            message: error.to_string(),
-            is_unknown: !matches!(error, Error::Encode(_) | Error::Call(CallError::ServiceUnavailable(_))),
-        })?;
+        let response = client
+            .call(&message, Some(timeout))
+            .await
+            .map_err(|error| Failure { message: error.to_string(), is_unknown: error.is_outcome_unknown() })?;
         Ok(json!({ "json": text(&response) }))
     }
 
@@ -248,11 +275,7 @@ impl Operations {
             let latest = latest.clone();
             move |feedback: Value<'static>| *lock(&latest) = Some(feedback)
         };
-        let (done, feedback_received) = oneshot::channel();
-        let on_done = Box::new(move |_handle| {
-            let _ = done.send(());
-        });
-        let callbacks = GoalCallbacks { feedback: Some(Arc::new(feedback)), done: Some(on_done) };
+        let callbacks = GoalCallbacks { feedback: Some(Arc::new(feedback)), done: None };
         let handle = {
             // 查与登记之间不能放开锁: 断开或取消要么赶在发出之前, 要么能取消它
             let mut goals = self.goals();
@@ -280,12 +303,9 @@ impl Operations {
                 let _ = replies.send(update).await;
             }
         };
-        if outcome.is_ok() {
-            let _ = tokio::time::timeout(FEEDBACK_TIMEOUT, feedback_received).await;
-        }
+        handle.wait_for_feedback().await;
         let is_rejected = matches!(outcome, Err(Error::Call(CallError::GoalRejected(_))));
-        let status = handle.status();
-        let is_settled = is_rejected || status.is_terminal();
+        let (status, is_settled) = (handle.status(), handle.is_settled());
         if is_settled {
             self.goals().entries.remove(&key);
         }
@@ -294,10 +314,14 @@ impl Operations {
             Ok((_, result)) => (Some(text(&result)), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        let end_status = match is_rejected {
+            true => REJECTED_STATUS,
+            false => status.name(),
+        };
         let end = json!({
             "op": "goalEnd",
             "id": id,
-            "status": if is_rejected { "REJECTED" } else { status.name() },
+            "status": end_status,
             "result": result,
             "feedback": take_feedback(),
             "message": message,
@@ -344,31 +368,32 @@ impl Drop for Operator {
 }
 
 impl Operator {
-    /// 处理一个请求, 不等待. 当场就拒绝的返回其回应, 其余的回应由任务发出.
+    /// 处理一个请求, 不等待. 当场就拒绝的返回其回应, 其余的回应由任务发出. 不是写操作的 op 不理会.
     pub fn handle(&mut self, op: &str, request: Json) -> Option<Json> {
+        let kind = Request::parse(op)?;
         while self.requests.try_join_next().is_some() {}
         while self.goal_tasks.try_join_next().is_some() {}
         let Some(id) = request["id"].as_u64().and_then(|id| u32::try_from(id).ok()) else {
             return Some(Failure::from("请求没有 id".to_owned()).reply(&Json::Null));
         };
-        let refused = match op {
-            "sendGoal" => self.send_goal(id, request),
-            "cancelGoal" => self.cancel_goal(id),
-            _ => self.request(op.to_owned(), request),
+        let refused = match kind {
+            Request::SendGoal => self.send_goal(id, request),
+            Request::CancelGoal => self.cancel_goal(id),
+            _ => self.request(kind, request),
         };
         refused.err().map(|message| Failure::from(message).reply(&id.into()))
     }
 
-    fn request(&mut self, op: String, request: Json) -> Result<(), String> {
+    fn request(&mut self, kind: Request, request: Json) -> Result<(), String> {
         if self.requests.len() >= REQUEST_LIMIT {
             return Err(format!("还有 {REQUEST_LIMIT} 个请求没有应答, 没有执行这个"));
         }
         let (shared, replies) = (self.shared.clone(), self.replies.clone());
         self.requests.spawn(async move {
-            let outcome = match op.as_str() {
-                "listTargets" => Ok(list_targets(&shared.session)),
-                "fillMessage" => fill_message(&shared.session.registry(), &request),
-                "publish" => shared.publish(&request).await,
+            let outcome = match kind {
+                Request::ListTargets => Ok(list_targets(&shared.session)),
+                Request::FillMessage => fill_message(&shared.session.registry(), &request),
+                Request::Publish => shared.publish(&request).await,
                 _ => shared.call(&request).await,
             };
             let reply = match outcome {
@@ -464,4 +489,31 @@ fn text(value: &Value) -> String {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+
+    /// 后端会发出的每个 goal 状态名在页面上都有说明
+    #[test]
+    fn goal_statuses_match_page() {
+        let protocol: BTreeMap<String, BTreeMap<String, String>> =
+            serde_json::from_str(include_str!("../protocol.json")).unwrap();
+        let page = &protocol["goalStatuses"];
+        let all = [
+            GoalStatus::Unknown,
+            GoalStatus::Accepted,
+            GoalStatus::Executing,
+            GoalStatus::Canceling,
+            GoalStatus::Succeeded,
+            GoalStatus::Canceled,
+            GoalStatus::Aborted,
+        ];
+        for name in all.map(GoalStatus::name).into_iter().chain([REJECTED_STATUS]) {
+            assert!(page.contains_key(name), "protocol.json 的 goalStatuses 缺 {name}");
+        }
+    }
 }

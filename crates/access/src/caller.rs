@@ -8,10 +8,9 @@
 use std::time::Duration;
 
 use hiroz::attachment::GidArray;
-use hiroz::entity::{EndpointKind, Entity, NodeEntity, endpoint_gid, node_to_liveliness_ke};
+use hiroz::entity::{EndpointKind, NodeEntity, endpoint_gid};
 use tokio::sync::watch;
 use zenoh::pubsub::Subscriber;
-use zenoh::sample::SampleKind;
 
 use crate::Error;
 use crate::transport::Transport;
@@ -32,14 +31,11 @@ impl Caller {
     /// `service` 上 gid 为 `gid` 的 client. 限时等它的 token 到, 认不出为 None.
     pub(crate) async fn resolve(transport: &Transport, service: &str, gid: GidArray) -> Option<Caller> {
         let find = || {
-            let clients = transport.node().graph().get_entities_by_service(EndpointKind::Client, service);
-            clients.iter().find_map(|entity| match &**entity {
-                Entity::Endpoint(client) if endpoint_gid(client) == Some(gid) => client.node.clone(),
-                _ => None,
-            })
+            let clients = transport.service_endpoints(EndpointKind::Client, service);
+            clients.into_iter().find(|client| endpoint_gid(client) == Some(gid)).and_then(|client| client.node)
         };
-        let _ = tokio::time::timeout(TOKEN_TIMEOUT, transport.graph_until(|| find().is_some())).await;
-        find().map(|node| Caller { node, transport: transport.clone() })
+        let node = transport.graph_until(Some(TOKEN_TIMEOUT), find).await?;
+        Some(Caller { node, transport: transport.clone() })
     }
 
     /// 发起方的会话 id. 同一会话上的 client 都相同, 各会话不同, 进程重启后也不同.
@@ -49,25 +45,7 @@ impl Caller {
 
     /// 从现在起监视发起方的会话. 只是撤销这个 client 不算下线.
     pub async fn watch(&self) -> Result<SessionWatch, Error> {
-        let token = node_to_liveliness_ke(&self.node).map_err(Error::Zenoh)?.0;
-        let session = self.transport.node().session();
-        let (gone, changes) = watch::channel(false);
-        let on_gone = gone.clone();
-        let on_sample = move |sample: zenoh::sample::Sample| {
-            if sample.kind() == SampleKind::Delete {
-                on_gone.send_replace(true);
-            }
-        };
-        // 要 history: 否则 router 不会通知订阅之前就有的 token 下线
-        let liveliness = session.liveliness();
-        let subscriber = liveliness.declare_subscriber(&token).history(true).callback(on_sample).await;
-        let subscriber = subscriber.map_err(Error::Zenoh)?;
-        // 先订再查: 查到在线的话, 之后下线一定会收到; 已经下线的在这里查出
-        let replies = session.liveliness().get(&token).timeout(ALIVE_TIMEOUT).await.map_err(Error::Zenoh)?;
-        let is_alive = async { replies.recv_async().await.is_ok_and(|reply| reply.result().is_ok()) };
-        if !tokio::time::timeout(ALIVE_TIMEOUT, is_alive).await.unwrap_or(false) {
-            gone.send_replace(true);
-        }
+        let (subscriber, changes) = self.transport.watch_node(&self.node, ALIVE_TIMEOUT).await.map_err(Error::Zenoh)?;
         Ok(SessionWatch { changes, _subscriber: subscriber, _transport: self.transport.clone() })
     }
 }

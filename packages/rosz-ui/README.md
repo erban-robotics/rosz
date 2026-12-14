@@ -109,6 +109,8 @@ const playback = usePlayback()
 const playback = useLivePlayback(dataSource)
 ```
 
+状态对象 (`DataSourceState`) 是写端与读端之和: 适配器只用写端 `DataSourceWriter` (写目录与样本, 报错与不连续, 读需求窗口, 当前轴与已覆盖段), 面板只用读端 `DataSourceReader` (读目录, 样本, 统计与不连续并订阅, 设需求窗口, 切轴). 只写或只读的一方把参数标成窄类型, 如 `DataSource<DataSourceWriter>`; `DataSource` 不带类型参数即完整状态.
+
 适配器的职责:
 
 - 通道目录 (`ChannelInfo`, 见 `src/data-source/types.ts`): 从数据源解析后 `setCatalog` (离线一次给全) 或 `upsertChannels` / `removeChannels` (实时话题上下线). 六种通道 `image` `series` `events` `spatial` `overlay` `message`; 离线图像给帧时刻表 `frames`, 离线通道给首末时刻 `range` (时间轴总长与步进按它们算); 实时 transient_local 话题标 `isStatic`, 解不了的类型给 `undecodable` 原因. 频率由状态按样本统计 (`stats`), 适配器不报

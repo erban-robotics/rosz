@@ -8,8 +8,10 @@ work=${ROSZ_E2E_DIR:-/tmp/rosz-e2e}
 rm -rf "$work" && mkdir -p "$work"
 docker cp "$name:/tmp/rosz-e2e" "$work/ref"
 cargo build --release -q -p rosz-cli --manifest-path "$repo/Cargo.toml"
-# 只在本机用, 不必像发版那样经 zig 编 manylinux2014; 出到工作目录, 免得装到 dist 里的旧 wheel
-uvx -q --from "maturin>=1.9,<2" maturin build --release -q -m "$repo/bindings/python/Cargo.toml" --out "$work/dist"
+# 与发版同样经 zig 编 manylinux2014: zig 的 wheel 静态链了自己的 unwinder, 退出时的段错误只在它上面出现 (见 bindings/python/src/exit.rs).
+# 出到工作目录, 免得装到 dist 里的旧 wheel
+uvx -q --from "maturin>=1.9,<2" --with ziglang maturin build --release -q --zig --compatibility manylinux2014 \
+  -m "$repo/bindings/python/Cargo.toml" --out "$work/dist"
 uv venv -q --python 3.12 "$work/venv"
 VIRTUAL_ENV="$work/venv" uv pip install -q "$work"/dist/rosz-*.whl pytest pillow mcap==1.4.0
 export ROSZ_JAZZY_CONTAINER="$name" ROSZ_ROUTER=tcp/127.0.0.1:${ROSZ_JAZZY_PORT:-7447} ROSZ_BIN="$repo/target/release/rosz" ROSZ_E2E_REF="$work/ref"

@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use hiroz::entity::{EndpointEntity, EndpointKind, Entity, TypeInfo};
+use hiroz::entity::{EndpointEntity, EndpointKind, TypeInfo};
 use thiserror::Error;
 use zenoh::session::ZenohId;
 
@@ -75,7 +75,7 @@ impl Servers {
 
     /// 等到这批服务端的 token 全部消失 (不看之后才上线的).
     pub async fn gone(&self) {
-        self.transport.graph_until(|| !self.any_alive()).await;
+        self.transport.graph_until(None, || (!self.any_alive()).then_some(())).await;
     }
 
     /// 这批服务端里现在还有没有在线的.
@@ -86,10 +86,7 @@ impl Servers {
 }
 
 fn endpoints(transport: &Transport, service: &str, type_info: &TypeInfo) -> Vec<EndpointEntity> {
-    let entities = transport.node().graph().get_entities_by_service(EndpointKind::Service, service);
-    let endpoints = entities.iter().filter_map(|entity| match &**entity {
-        Entity::Endpoint(endpoint) => Some(endpoint),
-        Entity::Node(_) => None,
-    });
-    endpoints.filter(|endpoint| endpoint.type_info.as_ref() == Some(type_info)).cloned().collect()
+    let mut endpoints = transport.service_endpoints(EndpointKind::Service, service);
+    endpoints.retain(|endpoint| endpoint.type_info.as_ref() == Some(type_info));
+    endpoints
 }

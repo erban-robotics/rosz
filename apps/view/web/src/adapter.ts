@@ -11,6 +11,7 @@
  *   订了栅格就一并订它的增量话题 (`<栅格话题>_updates`), 增量合进栅格通道. 重新订阅时从头累积.
  *   MarkerArray 解得慢, 排队限着速解 (见 paced.ts), 处理不过来丢的条数计入丢帧提示
  * - 写操作 (见 operations.ts) 走同一连接, 回应交给它
+ * 通道目录, 订阅增减与订阅号映射在 subscriptions.ts (纯状态), 这里只做收发, 解码与写数据源
  */
 import {
   type ChannelInfo,
@@ -18,6 +19,7 @@ import {
   createGridMerger,
   createMarkerStore,
   type DataSource,
+  type DataSourceWriter,
   GRID_UPDATES_SUFFIX,
   type GridMerger,
   loadRosz,
@@ -34,6 +36,7 @@ import {
 import { createDropTally, type DropTally } from './drops'
 import { createOperations, type Operations } from './operations'
 import { createPacedQueue } from './paced'
+import { createSubscriptionLedger, type LedgerChannel } from './subscriptions'
 import { COMPRESSED_IMAGE, type Converted, fromCompressed, fromRaw, isImageType, roleOf } from './images'
 
 const SUBPROTOCOL = 'foxglove.websocket.v1'
@@ -45,13 +48,10 @@ const ACCUMULATED_TYPES = [OCCUPANCY_GRID, MARKER_ARRAY]
 // ros2msg schema 里分隔各定义的行
 const SCHEMA_SEPARATOR = /^={10,}$/m
 
-type AdvertisedChannel = {
-  id: number
-  topic: string
+type AdvertisedChannel = LedgerChannel & {
   schemaName: string
   schema: string
   typeHash?: string
-  undecodable?: string | null
   transientLocal?: boolean
 }
 
@@ -84,6 +84,25 @@ function channelInfo(channel: AdvertisedChannel, role: string | null, issue: str
   }
 }
 
+/** 栅格全量与增量按话题名配对 (增量话题 = 全量话题 + `_updates`), 标给订阅账本 */
+function gridPairing(channel: AdvertisedChannel): LedgerChannel['grid'] {
+  if (channel.schemaName === OCCUPANCY_GRID) return { role: 'full', updatesTopic: channel.topic + GRID_UPDATES_SUFFIX }
+  if (channel.schemaName === OCCUPANCY_GRID_UPDATE && channel.topic.endsWith(GRID_UPDATES_SUFFIX))
+    return { role: 'updates', fullTopic: channel.topic.slice(0, -GRID_UPDATES_SUFFIX.length) }
+  return undefined
+}
+
+/** 数据帧拆成订阅号, 后端接收时间与 CDR; 不是数据帧为 null */
+function parseMessageData(buffer: ArrayBuffer) {
+  const view = new DataView(buffer)
+  if (buffer.byteLength < MESSAGE_DATA_HEADER || view.getUint8(0) !== MESSAGE_DATA_OPCODE) return null
+  return {
+    subscriptionId: view.getUint32(1, true),
+    receiveTime: view.getBigUint64(5, true),
+    data: new Uint8Array(buffer, MESSAGE_DATA_HEADER),
+  }
+}
+
 /** 后端给的 schema 里有内置之外的定义 (`--msg-dir` 追加的) 时补进解码器 */
 function addSchema(rosz: Rosz, channel: AdvertisedChannel) {
   if (!channel.schema || !rosz.decoder.undecodableReason(channel.schemaName, channel.typeHash)) return
@@ -109,34 +128,30 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
   socket.binaryType = 'arraybuffer'
   onStatus('connecting')
 
-  const state = createDataSourceState({ mode: 'live' })
+  // 完整状态交给查看器组装, 适配器自己只经写端写
+  const dataSourceState = createDataSourceState({ mode: 'live' })
+  const state: DataSourceWriter = dataSourceState
   const drops = createDropTally()
-  const channels = new Map<number, AdvertisedChannel>()
-  const channelByTopic = new Map<string, number>()
-  // 订阅号 -> 通道号; 通道号 -> 订阅号
-  const subscriptionChannel = new Map<number, number>()
-  const channelSubscription = new Map<number, number>()
-  let nextSubscription = 1
-  // 通道号 -> 首帧定的图像角色 / 前端发现的解不了的原因 / 正在编码的帧 (原始彩色每路同时只编一帧)
+  const ledger = createSubscriptionLedger<AdvertisedChannel>()
+  // 通道号 -> 首帧定的图像角色 / 正在编码的帧 (原始彩色每路同时只编一帧)
   const roles = new Map<number, string>()
-  const issues = new Map<number, string>()
   const encoding = new Set<number>()
   // 累积中的栅格 (按栅格话题名) 与 MarkerArray (按通道号)
   const grids = new Map<string, GridMerger>()
   const markers = new Map<number, MarkerStore>()
   // MarkerArray 按通道号排队解
   const slowMessages = createPacedQueue<number>((channelId) => {
-    const channel = channels.get(channelId)
+    const channel = ledger.channel(channelId)
     if (!channel) return
     state.markDiscontinuity()
     drops.add(channel.topic, 1)
   })
   let zero = 0n
-  const infoOf = (channel: AdvertisedChannel) => channelInfo(channel, roles.get(channel.id) ?? null, issues.get(channel.id) ?? null)
+  const infoOf = (channel: AdvertisedChannel) => channelInfo(channel, roles.get(channel.id) ?? null, ledger.issueOf(channel.id))
   let rosz: Rosz | null = null
   void loadRosz().then((loaded) => {
     rosz = loaded
-    for (const channel of channels.values()) addSchema(loaded, channel)
+    for (const channel of ledger.channels()) addSchema(loaded, channel)
     syncSubscriptions()
   })
 
@@ -146,45 +161,18 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
 
   const operations = createOperations(send)
 
-  // 栅格通道的增量通道号; 不是栅格或没有增量话题为 undefined
-  const updatesOf = (id: number) => {
-    const channel = channels.get(id)
-    if (channel?.schemaName !== OCCUPANCY_GRID) return undefined
-    const updatesId = channelByTopic.get(channel.topic + GRID_UPDATES_SUFFIX)
-    const updates = updatesId === undefined ? undefined : channels.get(updatesId)
-    return updates?.schemaName === OCCUPANCY_GRID_UPDATE && !updates.undecodable ? updatesId : undefined
-  }
-
-  // 需求窗口里的通道 (栅格连同它的增量) = 要订阅的通道
   // 解码模块加载完才订: 之前收到的帧解不了, 而只发一次的 (/map, /tf_static) 丢了就没有下一帧
   const syncSubscriptions = () => {
     if (!rosz) return
-    const wanted = new Set<number>()
-    for (const window of state.demandWindows())
-      for (const topic of window.channels) {
-        const id = channelByTopic.get(topic)
-        if (id === undefined || channels.get(id)?.undecodable || issues.has(id)) continue
-        const updatesId = updatesOf(id)
-        // 先订增量再订全量: 全量之后的增量不漏 (比全量早的会按时间戳丢掉)
-        if (updatesId !== undefined) wanted.add(updatesId)
-        wanted.add(id)
-      }
-    const subscribe = [...wanted].filter((id) => !channelSubscription.has(id)).map((channelId) => {
-      const id = nextSubscription++
-      subscriptionChannel.set(id, channelId)
-      channelSubscription.set(channelId, id)
-      grids.delete(channels.get(channelId)!.topic)
+    const { subscribe, unsubscribe } = ledger.sync(state.demandWindows().flatMap((window) => window.channels))
+    // 重新订阅时从头累积
+    for (const { channelId } of subscribe) {
+      grids.delete(ledger.channel(channelId)!.topic)
       markers.delete(channelId)
-      return { id, channelId }
-    })
-    const unsubscribe = [...channelSubscription].filter(([channelId]) => !wanted.has(channelId)).map(([channelId, id]) => {
-      channelSubscription.delete(channelId)
-      subscriptionChannel.delete(id)
-      slowMessages.clear(channelId)
-      return id
-    })
+    }
+    for (const { channelId } of unsubscribe) slowMessages.clear(channelId)
     if (subscribe.length > 0) send({ op: 'subscribe', subscriptions: subscribe })
-    if (unsubscribe.length > 0) send({ op: 'unsubscribe', subscriptionIds: unsubscribe })
+    if (unsubscribe.length > 0) send({ op: 'unsubscribe', subscriptionIds: unsubscribe.map(({ id }) => id) })
   }
   const stopDemand = state.onDemandChange(syncSubscriptions)
 
@@ -193,47 +181,29 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
       case 'serverInfo': {
         const metadata = (message.metadata ?? {}) as { startTime?: string }
         zero = BigInt(metadata.startTime ?? '0')
-        onReady({ dataSource: { state, zero }, drops, operations, layout: message.layout ?? null })
+        onReady({ dataSource: { state: dataSourceState, zero }, drops, operations, layout: message.layout ?? null })
         break
       }
       case 'advertise': {
-        const added = message.channels as AdvertisedChannel[]
-        for (const channel of added) {
-          // 同名话题换了类型: 旧通道作废
-          const previous = channelByTopic.get(channel.topic)
-          if (previous !== undefined) channels.delete(previous)
-          channels.set(channel.id, channel)
-          channelByTopic.set(channel.topic, channel.id)
-          if (rosz) addSchema(rosz, channel)
-        }
+        const added = (message.channels as AdvertisedChannel[]).map((channel) => ({ ...channel, grid: gridPairing(channel) }))
+        ledger.advertise(added)
+        if (rosz) for (const channel of added) addSchema(rosz, channel)
         state.upsertChannels(added.map(infoOf))
         syncSubscriptions()
         break
       }
       case 'unadvertise': {
-        const removed: string[] = []
-        for (const id of message.channelIds as number[]) {
-          const channel = channels.get(id)
-          if (!channel) continue
-          channels.delete(id)
-          channelByTopic.delete(channel.topic)
+        const removed = ledger.unadvertise(message.channelIds as number[])
+        for (const { id } of removed) {
           roles.delete(id)
-          issues.delete(id)
           slowMessages.clear(id)
-          const subscription = channelSubscription.get(id)
-          if (subscription !== undefined) {
-            channelSubscription.delete(id)
-            subscriptionChannel.delete(subscription)
-          }
-          removed.push(channel.topic)
         }
-        state.removeChannels(removed)
+        state.removeChannels(removed.map(({ topic }) => topic))
         break
       }
       case 'status': {
         // 后端发送队列丢了某路的帧: 记不连续 (按时间累积的结果从播放头重建) 并累计条数
-        const channelId = subscriptionChannel.get(message.subscriptionId as number)
-        const channel = channelId === undefined ? undefined : channels.get(channelId)
+        const channel = ledger.subscribed(message.subscriptionId as number)
         if (typeof message.dropped === 'number' && channel) {
           state.markDiscontinuity()
           drops.add(channel.topic, message.dropped)
@@ -247,8 +217,7 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
 
   // 面板显示不了这一路: 标为解不了 (话题树变灰, 面板显示原因) 并退订
   const markIssue = (channel: AdvertisedChannel, issue: string) => {
-    if (issues.has(channel.id)) return
-    issues.set(channel.id, issue)
+    if (!ledger.markIssue(channel.id, issue)) return
     state.upsertChannels([infoOf(channel)])
     state.reportError(channel.topic, new Error(issue))
     syncSubscriptions()
@@ -256,7 +225,7 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
 
   const appendImage = (channel: AdvertisedChannel, sample: Sample<{ format: string }>) => {
     // 后端已换了同名话题的新通道 (或下线) 时丢掉迟到的帧
-    if (channels.get(channel.id) !== channel) return
+    if (!ledger.isCurrent(channel)) return
     const role = roleOf(sample.payload.format)
     if (roles.get(channel.id) !== role) {
       roles.set(channel.id, role)
@@ -292,10 +261,8 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
       state.append(channel.topic, [{ receiveTime, payload: gridOf(channel.topic).applyFull(tree) }])
       return
     }
-    const topic = channel.topic.slice(0, -GRID_UPDATES_SUFFIX.length)
-    const gridId = channelByTopic.get(topic)
-    // 只在消息树里看增量, 没看栅格时不合并
-    if (gridId === undefined || !channelSubscription.has(gridId) || updatesOf(gridId) !== channel.id) return
+    const topic = ledger.mergeTarget(channel)
+    if (topic === undefined) return
     const grid = gridOf(topic).applyUpdate(tree)
     if (grid) state.append(topic, [{ receiveTime, payload: grid }])
   }
@@ -313,13 +280,11 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
     state.reportError(channel.topic, reason instanceof Error ? reason : new Error(String(reason)))
 
   const onData = (buffer: ArrayBuffer) => {
-    const view = new DataView(buffer)
-    if (buffer.byteLength < MESSAGE_DATA_HEADER || view.getUint8(0) !== MESSAGE_DATA_OPCODE || !rosz) return
-    const channelId = subscriptionChannel.get(view.getUint32(1, true))
-    const channel = channelId === undefined ? undefined : channels.get(channelId)
-    if (!channel || issues.has(channel.id)) return
-    const receiveTime = view.getBigUint64(5, true)
-    const data = new Uint8Array(buffer, MESSAGE_DATA_HEADER)
+    const frame = parseMessageData(buffer)
+    if (!frame || !rosz) return
+    const channel = ledger.route(frame.subscriptionId)
+    if (!channel) return
+    const { receiveTime, data } = frame
     const isDecodable = !channel.undecodable
     try {
       const sampleTime = isDecodable ? rosz.decoder.sampleTime(channel.schemaName, data) : undefined

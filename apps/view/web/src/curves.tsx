@@ -3,7 +3,9 @@
  * [`WINDOW_SECONDS`] 秒 (实时状态只留这么久). 曲线按 [`REDRAW_MS`] 节奏重画, 每条样本只解一次 (见 fields.ts).
  * rosz-ui 的序列泳道按全程排, 不跟实时窗口, 消息树也没有 "点字段画曲线" 的入口, 先在查看器里画.
  */
-import { type ChannelInfo, type DataSource, secondsAt, WHOLE_TIMELINE } from '@erban-robotics/rosz-ui'
+import { type ChannelInfo, type DataSource, type DataSourceReader, secondsAt, WHOLE_TIMELINE } from '@erban-robotics/rosz-ui'
+
+type ReadingSource = DataSource<DataSourceReader>
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import uPlot from 'uplot'
 import 'uplot/dist/uPlot.min.css'
@@ -34,7 +36,7 @@ function tickLabels(ticks: number[], increment: number) {
 }
 
 /** 一路最新样本的数值字段名, 按消息里的次序 */
-function useFieldNames({ state }: DataSource, channel: ChannelInfo) {
+function useFieldNames({ state }: ReadingSource, channel: ChannelInfo) {
   const [names, setNames] = useState<string[]>([])
   useEffect(() => {
     const refresh = () => {
@@ -51,7 +53,7 @@ function useFieldNames({ state }: DataSource, channel: ChannelInfo) {
   return names
 }
 
-function Chart({ dataSource, channel, fields }: { dataSource: DataSource; channel: ChannelInfo; fields: string[] }) {
+function Chart({ dataSource, channel, fields }: { dataSource: ReadingSource; channel: ChannelInfo; fields: string[] }) {
   const containerRef = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const container = containerRef.current
@@ -149,7 +151,7 @@ function TopicCurves({
   channel,
   chosen,
 }: {
-  dataSource: DataSource
+  dataSource: ReadingSource
   channel: ChannelInfo
   chosen: string[]
 }) {
@@ -198,7 +200,7 @@ function TopicCurves({
 /**
  * 消息树面板里各话题 (能解的) 的曲线区. 所选字段本机记住 (见 curves-store.ts). 自设需求窗口: 消息树面板关掉时曲线照样有数据.
  */
-export function Curves({ dataSource, channels }: { dataSource: DataSource; channels: ChannelInfo[] }) {
+export function Curves({ dataSource, channels }: { dataSource: ReadingSource; channels: ChannelInfo[] }) {
   const chosen = useChosenCurves()
   const panelId = useId()
   const { state } = dataSource

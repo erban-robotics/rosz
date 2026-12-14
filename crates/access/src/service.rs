@@ -18,22 +18,21 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use hiroz::attachment::{Attachment, GidArray};
-use hiroz::entity::{EndpointEntity, EndpointKind, TypeInfo};
-use hiroz::msg::ZService;
+use hiroz::entity::TypeInfo;
 use hiroz::service::ZServer;
 use tokio::runtime::Handle as Runtime;
 use zenoh::Wait as _;
 use zenoh::bytes::ZBytes;
 use zenoh::key_expr::KeyExpr;
 use zenoh::liveliness::LivelinessToken;
-use zenoh::query::{ConsolidationMode, Querier, Query, QueryTarget};
+use zenoh::query::{Querier, Query};
 use zenoh::session::ZenohId;
 
 use crate::call::{CallError, Servers};
 use crate::caller::Caller;
 use crate::failure::{BoxError, Failure, FailureKind, FailureOptions, panic_error};
 use crate::session::Session;
-use crate::transport::{self, Transport, WeakTransport};
+use crate::transport::{self, ClientParts, RawSrv, Transport, WeakTransport};
 use crate::{Error, Registry, Value, shm};
 
 /// `call` 最多等这么久, 同 rmw_zenoh_cpp 默认配置的 `queries_default_timeout` (600 s).
@@ -54,13 +53,6 @@ const ROUTE_POLL: Duration = Duration::from_millis(5);
 
 /// 只有 CDR 封装头 (小端) 的空消息: 零值应答都编不出时的兜底
 const CDR_LE_HEADER: [u8; 4] = [0, 1, 0, 0];
-
-/// 原始字节服务类型占位: 请求与应答都是已编码的 CDR, 从不按它序列化.
-struct RawSrv;
-impl ZService for RawSrv {
-    type Request = Vec<u8>;
-    type Response = Vec<u8>;
-}
 
 /// 服务端处理函数: `(请求, 零值应答) -> 应答`. 零值应答同 rclpy 回调拿到的空 response, 可改后返回, 也可返回别的值.
 pub type Handler = dyn Fn(Value<'static>, Value<'static>) -> Result<Value<'static>, BoxError> + Send + Sync;
@@ -171,13 +163,9 @@ impl ServerEndpoint {
         srv: &SrvType,
         on_request: impl Fn(Request) + Send + Sync + 'static,
     ) -> Result<ServerEndpoint, Error> {
-        let builder = transport.node().create_service_impl::<RawSrv>(service, Some(srv.type_info.clone()));
-        let mut entity = builder.entity().clone();
-        entity.topic = service.into();
-        let key_expr: KeyExpr<'static> =
-            (*transport.node().keyexpr_format().topic_key_expr(&entity).map_err(Error::Zenoh)?).clone();
-        let on_query = move |query| on_request(Request { query, key_expr: key_expr.clone() });
-        let server = transport::blocking(move || builder.build_with_callback(on_query)).await.map_err(Error::Zenoh)?;
+        let on_query =
+            move |query, key_expr: &KeyExpr<'static>| on_request(Request { query, key_expr: key_expr.clone() });
+        let server = transport.declare_server(service, srv.type_info.clone(), on_query).await.map_err(Error::Zenoh)?;
         Ok(ServerEndpoint { _server: server })
     }
 }
@@ -185,13 +173,6 @@ impl ServerEndpoint {
 /// 按定义编码应答, 编不出时为空消息.
 pub(crate) fn encode_response(registry: &Registry, response_type: &str, response: &Value) -> Vec<u8> {
     registry.encode(response_type, response).unwrap_or_else(|_| CDR_LE_HEADER.to_vec())
-}
-
-/// 服务或 action 名补全: 相对名按根命名空间补首 `/` (同 rclpy 在根命名空间的节点).
-pub(crate) fn qualify(transport: &Transport, name: &str) -> Result<String, Error> {
-    let node = transport.node().node_entity();
-    hiroz::topic_name::qualify_service_name(name, &node.namespace, &node.name)
-        .map_err(|e| Error::InvalidArgument(format!("名字 {name} 不合法: {e}")))
 }
 
 impl Session {
@@ -238,7 +219,7 @@ impl Session {
         let registry = self.registry();
         let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
-        let service = qualify(&transport, name)?;
+        let service = transport.qualify_service(name)?;
         let (tx, rx) = mpsc::channel();
         let sender = Arc::new(Mutex::new(Some(tx)));
         let queue = sender.clone();
@@ -288,7 +269,7 @@ impl Session {
         let registry = self.registry();
         let srv = SrvType::resolve(&registry, srv_type)?;
         let transport = self.transport().clone();
-        let service = qualify(&transport, name)?;
+        let service = transport.qualify_service(name)?;
         let endpoint = ClientEndpoint::declare(&transport, &registry, service, srv, QUERY_TIMEOUT).await?;
         Ok(Client { endpoint: Arc::new(endpoint) })
     }
@@ -461,32 +442,10 @@ impl ClientEndpoint {
         srv: SrvType,
         query_timeout: Duration,
     ) -> Result<ClientEndpoint, Error> {
-        let (blocking, topic, type_info) = (transport.clone(), service.clone(), srv.type_info.clone());
-        let (querier, token, gid) = transport::blocking(move || {
-            let node = blocking.node();
-            let entity = EndpointEntity {
-                id: node.next_entity_id(),
-                node: Some(node.node_entity().clone()),
-                kind: EndpointKind::Client,
-                topic,
-                type_info: Some(type_info),
-                qos: Default::default(),
-            };
-            let format = node.keyexpr_format();
-            let session = node.session();
-            let querier = session
-                .declare_querier((*format.topic_key_expr(&entity)?).clone())
-                .target(QueryTarget::AllComplete)
-                .consolidation(ConsolidationMode::None)
-                .timeout(query_timeout)
-                .wait()?;
-            let token_key = (*format.liveliness_key_expr(&entity, &session.zid())?).clone();
-            let token = session.liveliness().declare_token(token_key).wait()?;
-            let gid = hiroz::entity::endpoint_gid(&entity).ok_or("客户端实体缺节点身份")?;
-            Ok((querier, token, gid))
-        })
-        .await
-        .map_err(Error::Zenoh)?;
+        let ClientParts { querier, token, gid } = transport
+            .declare_client(service.clone(), srv.type_info.clone(), query_timeout)
+            .await
+            .map_err(Error::Zenoh)?;
         Ok(ClientEndpoint {
             querier,
             _token: token,
@@ -510,14 +469,7 @@ impl ClientEndpoint {
 
     /// 等到有服务端; 超时为 false, None 为一直等.
     pub async fn wait_ready(&self, timeout: Option<Duration>) -> bool {
-        let ready = self.transport.graph_until(|| self.is_ready());
-        match timeout {
-            Some(timeout) => tokio::time::timeout(timeout, ready).await.is_ok() || self.is_ready(),
-            None => {
-                ready.await;
-                true
-            }
-        }
+        self.transport.graph_until(timeout, || self.is_ready().then_some(())).await.is_some()
     }
 
     /// 发出请求, 等 `servers` 的应答 (见 [`Servers::may_have_sent`]), 失败的分类见 [`CallError`]. `servers` 由调用方先查过不为空.
