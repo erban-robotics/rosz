@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use hiroz::entity::{EndpointKind, Entity};
+use hiroz::entity::EndpointKind;
 
 use crate::session::Session;
 use crate::transport::ros_type;
@@ -12,13 +12,11 @@ const SEND_GOAL_ENDPOINT: &str = "/_action/send_goal";
 impl Session {
     /// 各服务名 (带首 `/`) 与其类型 `包/srv/类型`. 正常只有一种, 同名的几个 server 类型不同时全部列出. 含 action 的内部服务.
     pub fn services(&self) -> BTreeMap<String, BTreeSet<String>> {
-        let graph = self.transport().node().graph();
+        let transport = self.transport();
         let mut services = BTreeMap::<String, BTreeSet<String>>::new();
-        for (name, _) in graph.get_service_names_and_types() {
-            for server in graph.get_entities_by_service(EndpointKind::Service, &name) {
-                if let Entity::Endpoint(server) = &*server
-                    && let Some(type_info) = &server.type_info
-                {
+        for name in transport.service_names() {
+            for server in transport.service_endpoints(EndpointKind::Service, &name) {
+                if let Some(type_info) = &server.type_info {
                     services.entry(name.clone()).or_default().insert(ros_type(&type_info.name));
                 }
             }

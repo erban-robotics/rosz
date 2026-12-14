@@ -5,17 +5,11 @@
 
 use std::sync::Arc;
 
-use hiroz::Builder as _;
-use hiroz::entity::{EndpointKind, Entity};
-use hiroz::msg::ZMessage;
-use hiroz::pubsub::ZPub;
+use hiroz::entity::{EndpointEntity, EndpointKind};
 
 use crate::session::Session;
-use crate::transport::{self, Transport};
+use crate::transport::{self, RawPublisher, Transport};
 use crate::{Error, Registry, Value};
-
-/// 原始发布的消息类型占位: 只发已编码的字节, 从不按它序列化.
-type RawBytes = Vec<u8>;
 
 /// 发布端 QoS (首版: 可靠性, 持久性, keep_last 深度).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,20 +46,15 @@ impl Session {
         let unknown = || Error::UnknownType(type_name.into());
         let def_name = registry.get(type_name).ok_or_else(unknown)?.name.clone();
         let type_info = transport::type_info(&registry, &def_name).ok_or_else(unknown)?;
-        let builder = self
-            .transport()
-            .node()
-            .create_pub_impl::<RawBytes>(topic, Some(type_info))
-            .with_qos(qos.to_transport().to_hiroz());
-        // hiroz 的建立是同步阻塞的
-        let zpub = transport::blocking(move || builder.build()).await.map_err(Error::Zenoh)?;
+        let zpub =
+            self.transport().declare_publisher(topic, type_info, qos.to_transport()).await.map_err(Error::Zenoh)?;
         Ok(Publisher { zpub, type_name: def_name, registry, transport: self.transport().clone() })
     }
 }
 
 /// 一个话题发布端. drop 即撤销 (撤 liveliness token, transient_local 缓存随之失效).
 pub struct Publisher {
-    zpub: ZPub<RawBytes, <RawBytes as ZMessage>::Serdes>,
+    zpub: RawPublisher,
     type_name: String,
     registry: Arc<Registry>,
     // 在 zpub 之后 drop: 发布端先撤, 节点与会话后关
@@ -99,20 +88,17 @@ impl Publisher {
 
     /// 图里此话题的订阅端个数 (同 rclpy `get_subscription_count`).
     pub fn subscription_count(&self) -> usize {
-        self.transport.node().graph().get_entities_by_topic(EndpointKind::Subscription, self.topic()).len()
+        self.transport.topic_endpoints(EndpointKind::Subscription, self.topic()).len()
     }
 
     /// 收得到本发布端消息的别的会话的订阅端个数: 类型与其 hash 都一致, 不算本会话自己的订阅.
     pub fn remote_subscription_count(&self) -> usize {
         let own = &self.zpub.entity;
         let session = own.node.as_ref().map(|node| node.z_id);
-        let subscriptions = self.transport.node().graph().get_entities_by_topic(EndpointKind::Subscription, &own.topic);
-        let is_remote = |entity: &Entity| match entity {
-            Entity::Endpoint(endpoint) => {
-                endpoint.type_info == own.type_info && endpoint.node.as_ref().map(|node| node.z_id) != session
-            }
-            Entity::Node(_) => false,
+        let subscriptions = self.transport.topic_endpoints(EndpointKind::Subscription, &own.topic);
+        let is_remote = |endpoint: &&EndpointEntity| {
+            endpoint.type_info == own.type_info && endpoint.node.as_ref().map(|node| node.z_id) != session
         };
-        subscriptions.iter().filter(|entity| is_remote(entity)).count()
+        subscriptions.iter().filter(is_remote).count()
     }
 }

@@ -31,7 +31,7 @@ use super::{
 use crate::call::{CallError, Servers};
 use crate::failure::panic_error;
 use crate::publish::QosProfile;
-use crate::service::{CALL_TIMEOUT_MAX, ClientEndpoint, QUERY_TIMEOUT, SETTLE_TIMEOUT, SrvType, qualify};
+use crate::service::{CALL_TIMEOUT_MAX, ClientEndpoint, QUERY_TIMEOUT, SETTLE_TIMEOUT, SrvType};
 use crate::session::Session;
 use crate::transport::{self, Endpoint, RawSample, RawSubscriber, Transport};
 use crate::{Error, Registry, Value, shm};
@@ -85,7 +85,7 @@ impl Session {
         let ActionType { name: action_type, feedback_message, send_goal, cancel_goal, get_result, .. } =
             ActionType::resolve(&registry, action_type)?;
         let transport = self.transport();
-        let name = qualify(transport, name)?;
+        let name = transport.qualify_service(name)?;
         let endpoint = |endpoint| endpoint_name(&name, endpoint);
 
         let (jobs, pending) = mpsc::channel();

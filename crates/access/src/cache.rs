@@ -76,7 +76,7 @@ impl Session {
         if depth == 0 {
             return Err(Error::InvalidArgument("缓存深度至少为 1".into()));
         }
-        let topic = transport::qualify_topic(self.transport(), topic)?;
+        let topic = self.transport().qualify_topic(topic)?;
         let cache = {
             let mut caches = self.caches().lock().unwrap_or_else(PoisonError::into_inner);
             caches.retain(|(_, cache)| cache.strong_count() > 0);
@@ -138,22 +138,7 @@ impl Cache {
     /// 为 [`Error::InvalidArgument`].
     pub async fn wait_newer(&self, stamp_ns: i64, timeout: Duration) -> Result<Option<Arc<Message>>, Error> {
         let store = &self.inner.store;
-        let found = tokio::time::timeout(timeout, async {
-            loop {
-                let changed = store.changed.notified();
-                tokio::pin!(changed);
-                // 先登记再查, 查的同时到的也会唤醒
-                changed.as_mut().enable();
-                if let Some(found) = store.first_newer(stamp_ns).transpose() {
-                    return found;
-                }
-                changed.await;
-            }
-        });
-        match found.await {
-            Ok(found) => found.map(Some),
-            Err(_) => store.first_newer(stamp_ns),
-        }
+        transport::until(&store.changed, Some(timeout), || store.first_newer(stamp_ns).transpose()).await.transpose()
     }
 }
 

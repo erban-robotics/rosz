@@ -10,21 +10,24 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use hiroz::Builder as _;
-use hiroz::attachment::Attachment;
+use hiroz::attachment::{Attachment, GidArray};
 use hiroz::context::{ZContext, ZContextBuilder};
-use hiroz::entity::{EndpointKind, Entity, TypeHash, TypeInfo};
-use hiroz::msg::ZMessage;
+use hiroz::entity::{EndpointEntity, EndpointKind, Entity, NodeEntity, TypeHash, TypeInfo, node_to_liveliness_ke};
+use hiroz::msg::{ZMessage, ZService};
 use hiroz::node::ZNode;
-use hiroz::pubsub::ZSub;
+use hiroz::pubsub::{ZPub, ZSub};
 use hiroz::qos::{QosDurability, QosHistory, QosProfile, QosReliability};
 use hiroz::queue::BoundedQueue;
+use hiroz::service::ZServer;
 use hiroz_protocol::qos as wire_qos;
 use tokio::runtime::Handle;
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use zenoh::Wait as _;
 use zenoh::key_expr::KeyExpr;
-use zenoh::query::{ConsolidationMode, QueryTarget, Reply, ReplyKeyExpr};
-use zenoh::sample::{Sample, SourceInfo};
+use zenoh::liveliness::LivelinessToken;
+use zenoh::pubsub::Subscriber;
+use zenoh::query::{ConsolidationMode, Querier, Query, QueryTarget, Reply, ReplyKeyExpr};
+use zenoh::sample::{Sample, SampleKind, SourceInfo};
 use zenoh::session::EntityGlobalId;
 
 use crate::{Error, Registry, now_ns, peer, shm};
@@ -46,11 +49,29 @@ pub(crate) fn absolute_topic(name: &str) -> String {
     format!("/{}", name.trim_matches('/'))
 }
 
-/// 同 [`absolute_topic`], 并检查合法.
-pub(crate) fn qualify_topic(transport: &Transport, name: &str) -> Result<String, Error> {
-    let node = transport.node().node_entity();
-    hiroz::topic_name::qualify_topic_name(&absolute_topic(name), &node.namespace, &node.name)
-        .map_err(|e| Error::InvalidArgument(format!("话题名 {name} 不合法: {e}")))
+/// 等到 `check` 给出 Some: 先在 `notify` 上登记再查, 之后每次通知再查. `notify` 只唤醒已登记的, 先登记再查,
+/// 查的同时到的通知也会唤醒. `timeout` 为 None 时一直等; 到时限再查一次, 仍没有为 None.
+pub(crate) async fn until<T>(
+    notify: &Notify,
+    timeout: Option<Duration>,
+    mut check: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let found = async {
+        loop {
+            let notified = notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(found) = check() {
+                return found;
+            }
+            notified.await;
+        }
+    };
+    let Some(timeout) = timeout else { return Some(found.await) };
+    match tokio::time::timeout(timeout, found).await {
+        Ok(found) => Some(found),
+        Err(_) => check(),
+    }
 }
 
 /// 注册表里的类型 (`包/msg/X` 或 `包/srv/X`, 须是规范全名) 的 hiroz 类型信息: DDS 类型名 + 由定义算的 RIHS01.
@@ -64,6 +85,15 @@ pub(crate) fn type_info(registry: &Registry, name: &str) -> Option<TypeInfo> {
 /// `sensor_msgs::msg::dds_::Image_` -> `sensor_msgs/msg/Image`; 不是 ROS 类型名原样返回.
 pub(crate) fn ros_type(dds_type: &str) -> String {
     hiroz_schema::type_name::ros_from_dds_strict(dds_type)
+}
+
+/// 图查询结果里的端点 (按话题或服务查到的都是端点).
+fn endpoints_of(entities: Vec<Arc<Entity>>) -> Vec<EndpointEntity> {
+    let endpoint = |entity: Arc<Entity>| match &*entity {
+        Entity::Endpoint(endpoint) => Some(endpoint.clone()),
+        Entity::Node(_) => None,
+    };
+    entities.into_iter().filter_map(endpoint).collect()
 }
 
 /// 按话题归并发布端: 每话题一个代表发布端与发布端个数.
@@ -184,18 +214,8 @@ impl RawSubscriber {
         let _ = tokio::task::spawn_blocking(move || drop(sub)).await;
         // 会话已关则没有
         let Some(drain) = drain else { return };
-        let backfilled = async {
-            loop {
-                let finished = drain.backfilled.notified();
-                tokio::pin!(finished);
-                finished.as_mut().enable();
-                if drain.sources().values().all(Option::is_none) {
-                    return;
-                }
-                finished.await;
-            }
-        };
-        let _ = tokio::time::timeout(BACKFILL_TIMEOUT, backfilled).await;
+        let is_finished = || drain.sources().values().all(Option::is_none).then_some(());
+        until(&drain.backfilled, Some(BACKFILL_TIMEOUT), is_finished).await;
     }
 }
 
@@ -209,8 +229,26 @@ impl Drop for RawSubscriber {
     }
 }
 
-/// 原始订阅的消息类型占位: 只走 hiroz 的 Sample 队列, 从不按它反序列化.
-type RawBytes = Vec<u8>;
+/// 原始订阅与发布的消息类型占位: 只走 hiroz 的 Sample 队列或发已编码的字节, 从不按它 (反) 序列化.
+pub(crate) type RawBytes = Vec<u8>;
+
+/// 原始话题发布端.
+pub(crate) type RawPublisher = ZPub<RawBytes, <RawBytes as ZMessage>::Serdes>;
+
+/// 原始字节服务类型占位: 请求与应答都是已编码的 CDR, 从不按它序列化.
+pub(crate) struct RawSrv;
+
+impl ZService for RawSrv {
+    type Request = Vec<u8>;
+    type Response = Vec<u8>;
+}
+
+/// 自己声明的服务 client 端点: querier, SC token 与其 gid. drop 即撤销.
+pub(crate) struct ClientParts {
+    pub querier: Querier<'static>,
+    pub token: LivelinessToken,
+    pub gid: GidArray,
+}
 
 /// 一个 zenoh 会话上的 rosz 节点. 克隆共享.
 #[derive(Clone)]
@@ -284,9 +322,38 @@ impl Transport {
         Ok(Transport { inner: Arc::new(Inner { node, _context: context }) })
     }
 
-    /// 本会话的 ROS 节点 (发布, 服务等在其上建端点).
+    /// 本会话的 ROS 节点. 只供建连 (peer) 用, 其余模块经下面的图查询与端点声明.
     pub(crate) fn node(&self) -> &ZNode {
         &self.inner.node
+    }
+
+    /// 话题名补全为带首 `/` 的绝对名, 并检查合法.
+    pub fn qualify_topic(&self, name: &str) -> Result<String, Error> {
+        let node = self.inner.node.node_entity();
+        hiroz::topic_name::qualify_topic_name(&absolute_topic(name), &node.namespace, &node.name)
+            .map_err(|e| Error::InvalidArgument(format!("话题名 {name} 不合法: {e}")))
+    }
+
+    /// 服务或 action 名补全: 相对名按根命名空间补首 `/` (同 rclpy 在根命名空间的节点).
+    pub fn qualify_service(&self, name: &str) -> Result<String, Error> {
+        let node = self.inner.node.node_entity();
+        hiroz::topic_name::qualify_service_name(name, &node.namespace, &node.name)
+            .map_err(|e| Error::InvalidArgument(format!("名字 {name} 不合法: {e}")))
+    }
+
+    /// 图里话题 `topic` 上 `kind` 种的端点.
+    pub fn topic_endpoints(&self, kind: EndpointKind, topic: &str) -> Vec<EndpointEntity> {
+        endpoints_of(self.inner.node.graph().get_entities_by_topic(kind, topic))
+    }
+
+    /// 图里服务 `service` 上 `kind` 种 (server 或 client) 的端点.
+    pub fn service_endpoints(&self, kind: EndpointKind, service: &str) -> Vec<EndpointEntity> {
+        endpoints_of(self.inner.node.graph().get_entities_by_service(kind, service))
+    }
+
+    /// 图里出现过的服务名 (带首 `/`), 含只有 client 的.
+    pub fn service_names(&self) -> Vec<String> {
+        self.inner.node.graph().get_service_names_and_types().into_iter().map(|(name, _)| name).collect()
     }
 
     /// 当前图里全部话题发布端.
@@ -316,18 +383,97 @@ impl Transport {
         self.inner.node.graph().change_notify.clone()
     }
 
-    /// 等到图满足 `condition`: 先查一次, 之后每次图变化再查.
-    pub async fn graph_until(&self, condition: impl Fn() -> bool) {
-        let notify = self.graph_changed();
-        loop {
-            let changed = notify.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if condition() {
-                return;
+    /// 等到图满足 `check` (给出 Some): 先查一次, 之后每次图变化再查. 时限同 [`until`].
+    pub async fn graph_until<T>(&self, timeout: Option<Duration>, check: impl FnMut() -> Option<T>) -> Option<T> {
+        until(&self.graph_changed(), timeout, check).await
+    }
+
+    /// 从现在起监视节点 `node` 的 token (即其会话) 是否下线: 先订其删除, 再限时 `timeout` 查它在不在, 没查到也算下线.
+    /// 通道值一旦为 true 不再变回; 本会话关闭后订阅的回调被释放, 通道随之关闭. 订阅 drop 即停止监视.
+    pub async fn watch_node(
+        &self,
+        node: &NodeEntity,
+        timeout: Duration,
+    ) -> Result<(Subscriber<()>, watch::Receiver<bool>), zenoh::Error> {
+        let token = node_to_liveliness_ke(node)?.0;
+        let session = self.inner.node.session();
+        let (gone, changes) = watch::channel(false);
+        let on_gone = gone.clone();
+        let on_sample = move |sample: Sample| {
+            if sample.kind() == SampleKind::Delete {
+                on_gone.send_replace(true);
             }
-            changed.await;
+        };
+        // 要 history: 否则 router 不会通知订阅之前就有的 token 下线
+        let subscriber = session.liveliness().declare_subscriber(&token).history(true).callback(on_sample).await?;
+        // 先订再查: 查到在线的话, 之后下线一定会收到; 已经下线的在这里查出
+        let replies = session.liveliness().get(&token).timeout(timeout).await?;
+        let is_alive = async { replies.recv_async().await.is_ok_and(|reply| reply.result().is_ok()) };
+        if !tokio::time::timeout(timeout, is_alive).await.unwrap_or(false) {
+            gone.send_replace(true);
         }
+        Ok((subscriber, changes))
+    }
+
+    /// 建话题发布端并声明其 liveliness token. `topic` 由 hiroz 补全.
+    pub async fn declare_publisher(
+        &self,
+        topic: &str,
+        type_info: TypeInfo,
+        qos: Qos,
+    ) -> Result<RawPublisher, zenoh::Error> {
+        let builder = self.inner.node.create_pub_impl::<RawBytes>(topic, Some(type_info)).with_qos(qos.to_hiroz());
+        blocking(move || builder.build()).await
+    }
+
+    /// 声明服务端 (queryable 与 SS token). `service` 须是补全过的服务名. `on_query` 在 zenoh 接收线程里调,
+    /// 另收到应答要用的 key.
+    pub async fn declare_server(
+        &self,
+        service: &str,
+        type_info: TypeInfo,
+        on_query: impl Fn(Query, &KeyExpr<'static>) + Send + Sync + 'static,
+    ) -> Result<ZServer<RawSrv, ()>, zenoh::Error> {
+        let builder = self.inner.node.create_service_impl::<RawSrv>(service, Some(type_info));
+        let mut entity = builder.entity().clone();
+        entity.topic = service.into();
+        let key_expr: KeyExpr<'static> = (*self.inner.node.keyexpr_format().topic_key_expr(&entity)?).clone();
+        blocking(move || builder.build_with_callback(move |query| on_query(query, &key_expr))).await
+    }
+
+    /// 声明服务 client: 用节点的实体编号, keyexpr 与 gid 自己建 querier 与 SC token. 查询超时为 `query_timeout`.
+    /// `service` 须是补全过的服务名.
+    pub async fn declare_client(
+        &self,
+        service: String,
+        type_info: TypeInfo,
+        query_timeout: Duration,
+    ) -> Result<ClientParts, zenoh::Error> {
+        let inner = self.inner.clone();
+        blocking(move || {
+            let node = &inner.node;
+            let entity = EndpointEntity {
+                id: node.next_entity_id(),
+                node: Some(node.node_entity().clone()),
+                kind: EndpointKind::Client,
+                topic: service,
+                type_info: Some(type_info),
+                qos: Default::default(),
+            };
+            let format = node.keyexpr_format();
+            let session = node.session();
+            let querier = session
+                .declare_querier((*format.topic_key_expr(&entity)?).clone())
+                .target(QueryTarget::AllComplete)
+                .consolidation(ConsolidationMode::None)
+                .timeout(query_timeout)
+                .wait()?;
+            let token_key = (*format.liveliness_key_expr(&entity, &session.zid())?).clone();
+            let token = session.liveliness().declare_token(token_key).wait()?;
+            let gid = hiroz::entity::endpoint_gid(&entity).ok_or("客户端实体缺节点身份")?;
+            Ok(ClientParts { querier, token, gid })
+        })
+        .await
     }
 
     /// 关闭 zenoh 会话: 其上的端点全部失效.
