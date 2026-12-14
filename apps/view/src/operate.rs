@@ -27,7 +27,7 @@ use rosz_access::{
     QosProfile, Registry, Session, Value, to_message,
 };
 use serde_json::{Value as Json, json};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 const OPERATIONS: [&str; 6] = ["listTargets", "fillMessage", "publish", "call", "sendGoal", "cancelGoal"];
@@ -44,8 +44,6 @@ const SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(2);
 const SUBSCRIPTION_POLL: Duration = Duration::from_millis(50);
 /// 查 goal 状态, 发 feedback 的间隔
 const GOAL_UPDATE_INTERVAL: Duration = Duration::from_millis(100);
-/// goal 结束后最多再等这么久收完 feedback
-const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub fn is_operation(op: &str) -> bool {
     OPERATIONS.contains(&op)
@@ -229,10 +227,10 @@ impl Operations {
         let content = parse(field(request, "json")?)?;
         let client = self.session.create_client(type_name, name).await?;
         let message = to_message(&self.session.registry(), &format!("{}_Request", client.srv_type()), &content)?;
-        let response = client.call(&message, Some(timeout)).await.map_err(|error| Failure {
-            message: error.to_string(),
-            is_unknown: !matches!(error, Error::Encode(_) | Error::Call(CallError::ServiceUnavailable(_))),
-        })?;
+        let response = client
+            .call(&message, Some(timeout))
+            .await
+            .map_err(|error| Failure { message: error.to_string(), is_unknown: error.is_outcome_unknown() })?;
         Ok(json!({ "json": text(&response) }))
     }
 
@@ -248,11 +246,7 @@ impl Operations {
             let latest = latest.clone();
             move |feedback: Value<'static>| *lock(&latest) = Some(feedback)
         };
-        let (done, feedback_received) = oneshot::channel();
-        let on_done = Box::new(move |_handle| {
-            let _ = done.send(());
-        });
-        let callbacks = GoalCallbacks { feedback: Some(Arc::new(feedback)), done: Some(on_done) };
+        let callbacks = GoalCallbacks { feedback: Some(Arc::new(feedback)), done: None };
         let handle = {
             // 查与登记之间不能放开锁: 断开或取消要么赶在发出之前, 要么能取消它
             let mut goals = self.goals();
@@ -280,12 +274,9 @@ impl Operations {
                 let _ = replies.send(update).await;
             }
         };
-        if outcome.is_ok() {
-            let _ = tokio::time::timeout(FEEDBACK_TIMEOUT, feedback_received).await;
-        }
+        handle.wait_for_feedback().await;
         let is_rejected = matches!(outcome, Err(Error::Call(CallError::GoalRejected(_))));
-        let status = handle.status();
-        let is_settled = is_rejected || status.is_terminal();
+        let (status, is_settled) = (handle.status(), handle.is_settled());
         if is_settled {
             self.goals().entries.remove(&key);
         }

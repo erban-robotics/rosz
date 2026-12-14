@@ -85,6 +85,29 @@ pub enum Error {
     Zenoh(zenoh::Error),
 }
 
+impl Error {
+    /// 请求是否已经发出而结论未知 (可能已执行, 有副作用的请求不要直接重发).
+    ///
+    /// 只针对服务调用与 goal 的发送, 等待返回的错误 ([`Client::call`], [`ActionClient::call`], [`ActionClient::send_goal`],
+    /// [`GoalHandle::result`] 一类): 对这些错误, 为 false 即什么都没发出, 或已确知没有执行 (goal 被拒绝).
+    /// 其他场合的错误不按此解读: 建端点失败 (`Zenoh`), 编码请求之前的转换失败 ([`to_message`] 的 `Decode`) 等也可能为 true,
+    /// 其实什么都没发出.
+    pub fn is_outcome_unknown(&self) -> bool {
+        match self {
+            Error::Call(error) => !matches!(error, CallError::ServiceUnavailable(_) | CallError::GoalRejected(_)),
+            Error::Decode(_) | Error::Zenoh(_) => true,
+            Error::NoRouter
+            | Error::Connect { .. }
+            | Error::UnknownTopic { .. }
+            | Error::UnknownType(_)
+            | Error::Encode(_)
+            | Error::Transform(_)
+            | Error::InvalidArgument(_)
+            | Error::Spawn(_) => false,
+        }
+    }
+}
+
 fn candidates_hint(candidates: &[String]) -> String {
     if candidates.is_empty() { String::new() } else { format!(", 是否要找: {}", candidates.join(", ")) }
 }
