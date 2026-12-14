@@ -603,7 +603,7 @@ TF: `session.tf().await?` 后 `tf.lookup("base", "camera", Some(stamp_ns), 超�
 cargo test -p rosz-decode                  # 金样本回归: 逐字段对照 rclpy, 再编码与 rclpy 逐字节对照, 228 个消息, 71 个服务 (各含请求/应答/事件) 与 22 个 action (各含全部派生类型) RIHS01 对照 rosidl
 bindings/wasm/build.sh && node --test bindings/wasm/test/decode.test.mjs
 npm install && npm run check -w @erban-robotics/rosz-ui    # rosz-ui: tsc + eslint + vitest
-node --test apps/view/web/test/*.test.ts                   # 查看器: 旧存储的迁移, 专注模式, 操作的确认与点选的消息 (Node 24+, 直接跑 TypeScript)
+node --test apps/view/web/test/*.test.ts                   # 查看器: 旧存储的迁移, 专注模式, 操作的确认与点选的消息, 订阅账本, MarkerArray 限速队列 (Node 24+, 直接跑 TypeScript)
 ```
 
 前端 (WASM 包, rosz-ui, 查看器前端) 为仓库根的一个 npm workspace, 依赖装在根 `node_modules`, 锁文件为根 `package-lock.json`. WASM 包的 workspace 成员是 `bindings/wasm/pkg` (由 `build.sh` 生成), 所以 `npm install` 前须先 `bindings/wasm/build.sh`. rosz-ui 依赖本地 WASM 包, 查看器前端经 vite alias 与 tsconfig `paths` 直接用 rosz-ui 源码, 改解码或 UI 不用先发版.

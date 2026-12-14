@@ -9,8 +9,8 @@ const QUEUE_SPAN_NS = 300_000_000n
 
 type Item = { receiveTime: bigint; run: () => void }
 
-/** `onDropped` 报某路丢了一条 */
-export function createPacedQueue<Key>(onDropped: (key: Key) => void) {
+/** `onDropped` 报某路丢了一条; `isHidden` 报页面是否在后台 */
+export function createPacedQueue<Key>(onDropped: (key: Key) => void, isHidden = () => document.hidden) {
   // 键按上次处理的先后排: 处理过的挪到最后
   const queues = new Map<Key, Item[]>()
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -40,7 +40,7 @@ export function createPacedQueue<Key>(onDropped: (key: Key) => void) {
       const queue = queues.get(key) ?? []
       queue.push({ receiveTime, run })
       queues.set(key, queue)
-      if (document.hidden) {
+      if (isHidden()) {
         while (queues.size > 0) runNext()
         return
       }
