@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo } from 'react'
 import { useParentTabState } from 'react-resizable-panels'
-import { useCatalog, useChannelPayloads, useDataSource } from '../data-source/react'
+import { useCatalog, useChannelPayloads, useDataSourceReader } from '../data-source/react'
 import type { ChannelInfo } from '../data-source/types'
 import { MessageView } from '../message/MessageView'
 import { Scene3dView as Scene3dPanel } from '../scene3d/Scene3dView'
@@ -82,7 +82,7 @@ function SeriesContent({ channels }: { channels: ChannelInfo[] }) {
 // 事件: 事件通道`type`为`task`的是任务事件, 其余为质检结果的事件
 function EventsContent({ channels }: { channels: ChannelInfo[] }) {
   const { timeline, playback } = useViewComposition()
-  const { state } = useDataSource()
+  const { state } = useDataSourceReader()
   const events = ofKind(channels, 'events')
   const boundQualityCheckEvents = useChannelPayloads<QualityCheckEvent>(
     state,
@@ -179,7 +179,7 @@ function MissingLayers({ view }: { view: ViewSpec }) {
  */
 export function ViewPanel({ viewId }: { viewId: string }) {
   const { views, focus } = useViewComposition()
-  const { state } = useDataSource()
+  const { state } = useDataSourceReader()
   const catalog = useCatalog(state)
   const isVisible = useParentTabState()?.isVisible ?? true
   const stored = views[viewId] as ViewSpec | undefined

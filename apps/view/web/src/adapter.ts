@@ -19,6 +19,7 @@ import {
   createGridMerger,
   createMarkerStore,
   type DataSource,
+  type DataSourceWriter,
   GRID_UPDATES_SUFFIX,
   type GridMerger,
   loadRosz,
@@ -127,7 +128,9 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
   socket.binaryType = 'arraybuffer'
   onStatus('connecting')
 
-  const state = createDataSourceState({ mode: 'live' })
+  // 完整状态交给查看器组装, 适配器自己只经写端写
+  const dataSourceState = createDataSourceState({ mode: 'live' })
+  const state: DataSourceWriter = dataSourceState
   const drops = createDropTally()
   const ledger = createSubscriptionLedger<AdvertisedChannel>()
   // 通道号 -> 首帧定的图像角色 / 正在编码的帧 (原始彩色每路同时只编一帧)
@@ -178,7 +181,7 @@ export function connect(onReady: (viewer: Viewer) => void, onStatus: (status: Co
       case 'serverInfo': {
         const metadata = (message.metadata ?? {}) as { startTime?: string }
         zero = BigInt(metadata.startTime ?? '0')
-        onReady({ dataSource: { state, zero }, drops, operations, layout: message.layout ?? null })
+        onReady({ dataSource: { state: dataSourceState, zero }, drops, operations, layout: message.layout ?? null })
         break
       }
       case 'advertise': {

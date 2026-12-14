@@ -1,7 +1,7 @@
 import { ChevronRight } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useCatalog } from '../data-source/react'
-import type { DataSourceState } from '../data-source/state'
+import type { DataSourceReader } from '../data-source/state'
 import type { ChannelInfo } from '../data-source/types'
 import { Hint } from '../ui/Hint'
 
@@ -206,7 +206,7 @@ export function ChannelList({
   renderAction,
   className = '',
 }: {
-  state: DataSourceState
+  state: DataSourceReader
   selected?: string[]
   onSelect?: (channel: ChannelInfo) => void
   renderAction?: (channel: ChannelInfo) => ReactNode

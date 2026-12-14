@@ -4,7 +4,7 @@
  */
 import {
   type ChannelInfo,
-  type DataSourceState,
+  type DataSourceReader,
   gridChanges,
   type GridOperation,
   type GridSample,
@@ -60,7 +60,7 @@ export function useMapEditing({
   initialService,
 }: {
   operations: Operations
-  state: DataSourceState
+  state: DataSourceReader
   catalog: ChannelInfo[]
   mapView: string | undefined
   shownTopics: string[]

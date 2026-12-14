@@ -1,5 +1,5 @@
 // 视频通道的关键帧选取: 需求窗口前移到关键帧, 从状态里取解到目标帧所需的样本. 纯TS, 不依赖React与WebCodecs
-import type { DataSourceState } from '../data-source/state'
+import type { DataSourceReader } from '../data-source/state'
 import { frameTimesOn, onAxis, WHOLE_TIMELINE } from '../data-source/time-axis'
 import type { ChannelInfo, ImagePayload, Sample, TimeAxis } from '../data-source/types'
 import { latestIndexAtOrBefore } from '../timeline/timeline'
@@ -35,7 +35,7 @@ export function demandStartOf(channels: ChannelInfo[], axis: TimeAxis, time: big
  * 关键帧不在状态里, 或关键帧之后到目标之间有未覆盖的空隙 (中间帧可能缺) 时为null, 面板显示加载中而不错画.
  */
 export function samplesToDecode(
-  state: DataSourceState,
+  state: DataSourceReader,
   channel: string,
   target: Sample<ImagePayload>,
 ): Sample<ImagePayload>[] | null {

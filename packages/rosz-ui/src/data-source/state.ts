@@ -404,4 +404,58 @@ export function createDataSourceState({ mode = 'offline', axis: initialAxis = 'r
   }
 }
 
+/** 完整状态 = 写端与读端之和; 只组装数据源的一处 (视图组装, 应用骨架) 拿完整的, 适配器拿写端, 面板拿读端 */
 export type DataSourceState = ReturnType<typeof createDataSourceState>
+
+/**
+ * 写端: 适配器用. 写通道目录与样本, 报错与不连续; 按需求窗口 (`demandWindows` `onDemandChange`), 当前轴与已覆盖段决定写哪些,
+ * 按`retains`丢弃已被淘汰的在途结果
+ */
+export type DataSourceWriter = Pick<
+  DataSourceState,
+  | 'mode'
+  | 'axis'
+  | 'setCatalog'
+  | 'upsertChannels'
+  | 'removeChannels'
+  | 'append'
+  | 'write'
+  | 'writeStatic'
+  | 'reportError'
+  | 'markDiscontinuity'
+  | 'demandWindows'
+  | 'onDemandChange'
+  | 'coveredRanges'
+  | 'retains'
+>
+
+/**
+ * 读端: 面板用. 读目录, 样本, 统计, 错误与不连续计数并订阅其变化; 面板对数据源的请求 (设需求窗口, 切时间轴) 也在这一侧
+ */
+export type DataSourceReader = Pick<
+  DataSourceState,
+  | 'mode'
+  | 'axis'
+  | 'setAxis'
+  | 'catalog'
+  | 'channelInfo'
+  | 'catalogVersion'
+  | 'subscribeCatalog'
+  | 'stats'
+  | 'latestReceiveTime'
+  | 'errorOf'
+  | 'latestAtOrBefore'
+  | 'samplesIn'
+  | 'coveredRanges'
+  | 'discontinuity'
+  | 'subscribeDiscontinuity'
+  | 'setDemand'
+  | 'version'
+  | 'subscribe'
+>
+
+// 编译期检查: 完整状态的每个方法都归入写端或读端 (新加方法时须决定归哪一侧)
+const everyMethodHasSide: Exclude<keyof DataSourceState, keyof DataSourceWriter | keyof DataSourceReader> extends never
+  ? true
+  : never = true
+void everyMethodHasSide
