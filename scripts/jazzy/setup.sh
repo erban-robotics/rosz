@@ -7,14 +7,11 @@ set -euo pipefail
 name=${1:-rosz-jazzy}
 port=${ROSZ_JAZZY_PORT:-7447}
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-# apt 源钉在 2026-11-16 的 ROS 快照: 其中 rmw_zenoh_cpp 为 0.2.13 (现行源会继续升)
-snapshot=http://snapshots.ros.org/jazzy/2026-11-16/ubuntu
-# 镜像 (2026-11-20 构建, 其中 ROS 包与上面的快照同版本) 按摘要钉住: jazzy-ros-base 标签会移动, 本地与 CI 会拿到不同的镜像, 与快照也会越差越远
+# snapshots.ros.org 返回 403, 改用官方主源 (当前 rmw_zenoh_cpp 仍为 0.2.13)
+# 镜像 (2026-11-20 构建) 按摘要钉住, 避免 jazzy-ros-base 标签移动导致本地与 CI 拿到不同基础镜像
 image=ros:jazzy-ros-base@sha256:5147d3ae250ce754afd399f6bfec15b33dd4e473ca357e30432a3182031bfad6
 docker run -d --rm --name "$name" --network host -v "$repo:/rosz:ro" "$image" sleep infinity >/dev/null
 docker exec "$name" bash -euc "
-rm -f /etc/apt/sources.list.d/ros2.sources
-echo 'deb [trusted=yes] $snapshot noble main' > /etc/apt/sources.list.d/ros-snapshot.list
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --allow-downgrades \
   "ros-jazzy-rmw-zenoh-cpp=0.2.13-1noble*" ros-jazzy-test-msgs ros-jazzy-common-interfaces \
