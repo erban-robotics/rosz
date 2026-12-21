@@ -309,6 +309,19 @@ pub.get_subscription_count(); pub.destroy()                                 # �
 
 消息为类型对象或 dict. 类型对象须是该话题的类型; dict 须给全全部字段 (不取默认值), 嵌套消息为 dict 或类型对象, 数组可为 list/tuple, numpy 数组 (多维按 C 序展平) 或 bytes. 整数按字段类型查范围, 浮点字段也收整数. 字段缺失, 多出, 类型不符, 越界, 定长数组长度不符, 有界序列/字符串超界都抛 `rosz.EncodeError` (ValueError 子类, `path` 为字段路径如 `header.stamp.sec`), 什么也不发; 类型未知抛 `LookupError`. `QoSProfile` 的 reliability 取 `reliable`/`best_effort`, durability 取 `volatile`/`transient_local`. 发布端声明 liveliness token, 每条带 attachment (序号, 源时间戳), 与 rclpy 发布端一致.
 
+#### `/rosout` logging handler
+
+```python
+import logging
+import rosz
+
+handler = rosz.RosoutHandler(rz)   # 默认 topic="/rosout", QoS 为 reliable + transient_local + depth=1000
+handler.setFormatter(logging.Formatter("[%(command_id)s] %(message)s"))
+logging.getLogger("my_app").addHandler(handler)
+```
+
+`RosoutHandler` 是标准 `logging.Handler` 子类, 可直接挂载 `Formatter` / `Filter` (如从 `contextvars` 注入命令 id), 并支持 `with` 上下文管理与 `close()` (幂等撤销发布端). 每条记录发布为 `rcl_interfaces/msg/Log`: `stamp` 取 `record.created`, `level` 映射为 ROS 2 级别常量 (10/20/30/40/50), `name` 为 `record.name`, `msg` 为 `self.format(record)` (含异常 traceback), `file`/`function`/`line` 取记录位置. 同一线程内防重入, 避免 `rosz` 自身告警触发递归.
+
 ### 服务
 
 仿 rclpy 命名, 无 executor/spin. 类型从内置与 `msg_dirs` 追加目录的 `<包>/srv/<类型>.srv` 运行时解析 (服务 type hash 由 `.srv` 算出, 同 rosidl). 请求与应答都是类型对象 (见上), 给出时也可用 dict, 校验同发布.
