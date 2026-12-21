@@ -6,22 +6,22 @@
 
 ## 安装
 
-产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.13.0` 为例:
+产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.14.0` 为例:
 
-- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.13.0`
+- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.14.0`
 - uv 项目: 在 `pyproject.toml` 里钉住版本, 并写同一版本的 Release 地址, 升级时两处一起改:
 
   ```toml
   [project]
-  dependencies = ["rosz==0.13.0"]
+  dependencies = ["rosz==0.14.0"]
 
   [tool.uv]
-  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.13.0"]
+  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.14.0"]
   ```
-- CLI 与查看器: 下载 `rosz-0.13.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
-- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.13.0/erban-robotics-rosz-wasm-0.13.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
-- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.13.0/erban-robotics-rosz-ui-0.13.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
-- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.13.0" }` (只解码用 `rosz-decode`)
+- CLI 与查看器: 下载 `rosz-0.14.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
+- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.14.0/erban-robotics-rosz-wasm-0.14.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
+- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.14.0/erban-robotics-rosz-ui-0.14.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
+- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.14.0" }` (只解码用 `rosz-decode`)
 
 从 0.5 升级到 0.6 有不兼容的改动, 见 [MIGRATION.md](MIGRATION.md).
 
@@ -308,6 +308,19 @@ pub.get_subscription_count(); pub.destroy()                                 # �
 ```
 
 消息为类型对象或 dict. 类型对象须是该话题的类型; dict 须给全全部字段 (不取默认值), 嵌套消息为 dict 或类型对象, 数组可为 list/tuple, numpy 数组 (多维按 C 序展平) 或 bytes. 整数按字段类型查范围, 浮点字段也收整数. 字段缺失, 多出, 类型不符, 越界, 定长数组长度不符, 有界序列/字符串超界都抛 `rosz.EncodeError` (ValueError 子类, `path` 为字段路径如 `header.stamp.sec`), 什么也不发; 类型未知抛 `LookupError`. `QoSProfile` 的 reliability 取 `reliable`/`best_effort`, durability 取 `volatile`/`transient_local`. 发布端声明 liveliness token, 每条带 attachment (序号, 源时间戳), 与 rclpy 发布端一致.
+
+#### `/rosout` logging handler
+
+```python
+import logging
+import rosz
+
+handler = rosz.RosoutHandler(rz)   # 默认 topic="/rosout", QoS 为 reliable + transient_local + depth=1000
+handler.setFormatter(logging.Formatter("[%(command_id)s] %(message)s"))
+logging.getLogger("my_app").addHandler(handler)
+```
+
+`RosoutHandler` 是标准 `logging.Handler` 子类, 可直接挂载 `Formatter` / `Filter` (如从 `contextvars` 注入命令 id), 并支持 `with` 上下文管理与 `close()` (幂等撤销发布端). 每条记录发布为 `rcl_interfaces/msg/Log`: `stamp` 取 `record.created`, `level` 映射为 ROS 2 级别常量 (10/20/30/40/50), `name` 为 `record.name`, `msg` 为 `self.format(record)` (含异常 traceback), `file`/`function`/`line` 取记录位置. 同一线程内防重入, 避免 `rosz` 自身告警触发递归.
 
 ### 服务
 

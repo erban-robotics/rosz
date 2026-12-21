@@ -12,6 +12,7 @@ mod collect;
 mod exit;
 mod message;
 mod publish;
+mod rosout;
 mod service;
 mod tf;
 mod value;
@@ -539,6 +540,7 @@ fn rosz(m: &Bound<'_, PyModule>) -> PyResult<()> {
     value::register(m)?;
     message::register(m)?;
     publish::register(m)?;
+    rosout::register(m)?;
     service::register(m)?;
     action::register(m)?;
     action_client::register(m)?;
