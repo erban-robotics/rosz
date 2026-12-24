@@ -6,28 +6,30 @@
 
 ## 安装
 
-产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.14.0` 为例:
+产物都挂在 [GitHub Release](https://github.com/erban-robotics/rosz/releases), 不发公共平台. 以 `v0.15.0` 为例:
 
-- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.14.0`
+- Python (x86_64 / aarch64, Python 3.8+, glibc 2.17+; ROS1 Noetic 容器的系统 python3.8 可直接装): `pip install rosz --find-links https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.15.0`
 - uv 项目: 在 `pyproject.toml` 里钉住版本, 并写同一版本的 Release 地址, 升级时两处一起改:
 
   ```toml
   [project]
-  dependencies = ["rosz==0.14.0"]
+  dependencies = ["rosz==0.15.0"]
 
   [tool.uv]
-  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.14.0"]
+  find-links = ["https://github.com/erban-robotics/rosz/releases/expanded_assets/v0.15.0"]
   ```
-- CLI 与查看器: 下载 `rosz-0.14.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
-- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.14.0/erban-robotics-rosz-wasm-0.14.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
-- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.14.0/erban-robotics-rosz-ui-0.14.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
-- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.14.0" }` (只解码用 `rosz-decode`)
+- CLI 与查看器: 下载 `rosz-0.15.0-linux-x86_64` (或 `-aarch64`), musl 静态单文件, 查看器前端已嵌入, `chmod +x` 即用 (`rosz view` 即查看器)
+- npm (浏览器解码): `"@erban-robotics/rosz-wasm": "https://github.com/erban-robotics/rosz/releases/download/v0.15.0/erban-robotics-rosz-wasm-0.15.0.tgz"`. npm 12 起默认 `allow-remote=none`, 拒装远程 tgz, 需在项目 `.npmrc` 写 `allow-remote=all` (或安装时加 `--allow-remote=all`)
+- npm (共享 UI 包): `"@erban-robotics/rosz-ui": "https://github.com/erban-robotics/rosz/releases/download/v0.15.0/erban-robotics-rosz-ui-0.15.0.tgz"`, 同样需 `allow-remote=all`, 依赖的同版本 rosz-wasm 随之装上. 接入方式见 [packages/rosz-ui/README.md](packages/rosz-ui/README.md)
+- Rust: `rosz-access = { git = "https://github.com/erban-robotics/rosz", tag = "v0.15.0" }` (只解码用 `rosz-decode`)
 
 从 0.5 升级到 0.6 有不兼容的改动, 见 [MIGRATION.md](MIGRATION.md).
 
 ## router 地址与节点名
 
 `--router` (Python 为 `connect(router=...)`) 优先, 其次环境变量 `ROSZ_ROUTER`, 都没有则报错; 不内置默认地址. 写法 `tcp/192.168.1.10:7447`, `192.168.1.10:7447` 或 `192.168.1.10` (端口默认 7447). ROS domain 取 `ROS_DOMAIN_ID` (默认 0). 环境变量 `ZENOH_CONFIG_OVERRIDE` (与 rmw_zenoh 同写法, `键=值;键=值`) 会叠加到连接配置上.
+
+`--namespace` (Python 为 `connect(namespace=...)`) 优先, 其次环境变量 `ROSZ_NAMESPACE`, 没有或为空时不设前缀 (传空串可忽略环境变量). 写入 Zenoh 会话顶层 `namespace` 配置, 与 `rmw_zenoh` 的 `namespace` / `ZENOH_CONFIG_OVERRIDE='namespace="..."'` 直接互通; `shared()`, 命令行与查看器都读该环境变量. 前缀须为无通配符的合法 key expression, 首尾不能有 `/`, 不能含空段或 `@` 开头的保留段.
 
 每个会话在 ROS 图里是一个节点 (根命名空间), 默认叫 `rosz`. Python 用 `connect(node_name="...")` 设, `shared()` 取环境变量 `ROSZ_NODE_NAME` (未设或为空为 `rosz`, `connect` 不看它), Rust 用 `Session::open_as`; 命令行与查看器固定为 `rosz`. 名字须合 ROS 节点名规则 (字母, 数字, 下划线, 不以数字开头, 至多 255 个字符), 不合的在连 router 之前报错 (Python 为 ValueError). 不查重名: 同名会话收发不受影响, 但 `ros2 node info`, `ros2 action info` 等按节点名查询的工具分不清它们, 同一 domain 里有多个会话时各取一个名字.
 
@@ -45,6 +47,7 @@ Rust 用 `Session::open_with`. `shared()`, 命令行与查看器只看环境变�
 - 要走共享内存, 两端须同一用户, 共用 `/dev/shm` (容器用 `ipc: host`), 都开着共享内存, memlock 都不限. 本端的 memlock 不是 unlimited 时告警, 关掉共享内存, 走 TCP. 同机的 peer 直连进来但没协商成共享内存时也告警 (每个 peer 一次).
 - 协商成了 (zenoh 的 `is_shm` 为 true) 也不证明收得到图像: 收端 memlock 不够时, zenoh 1.9 会丢掉消息, 不报错也没有日志. 收到的内容照样要检查.
 - 两个都用本模式的 rosz 不会互相直连, 之间经 router 走 TCP.
+- 对端 peer 若用 Zenoh 1.10 默认 `autoconnect_strategy: greater-zid`, 对端 ZID 小于 rosz 时双方互等不会建立直连; 须在对端配 `scouting/gossip/autoconnect_strategy: { peer: { peer: "always" } }`.
 - 要靠 router 互相发现: router 停着时已有的直连不断, 但不能新建直连. peer 的话题要等它连进来才看得到, 所以建会话时多等 0.5 s, 更晚连进来的随后出现.
 - 与 rosz 共用 `/dev/shm` 的程序, zenoh 都不要高于 1.9.0 (rmw_zenoh_cpp 0.2.11 是 1.8.0). 0.2.13 (zenoh 1.10.1) 直连 rosz 并走共享内存时出现过坏数据.
 - 只给收发大消息的会话用. 控制类的服务与 action server 仍用 client; 容器里设了 `ROSZ_PEER_INTERFACE` 时, 给它们传 `peer_interface=""`.

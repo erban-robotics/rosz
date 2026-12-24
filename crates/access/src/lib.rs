@@ -42,7 +42,7 @@ pub use rosz_decode::media::{AlignError, DepthImage, ImageKind, MediaError, RgbI
 use rosz_decode::request::RequestError;
 pub use rosz_decode::{Decodability, DecodeError, EncodeError, LoadError, Registry, Value, msg, unknown_field};
 pub use service::{CALL_TIMEOUT_MAX, Client, Service, ServiceOptions};
-pub use session::{DEFAULT_NODE_NAME, Session, Subscription, connect, resolve_router};
+pub use session::{DEFAULT_NODE_NAME, Session, Subscription, connect, resolve_namespace, resolve_router};
 pub use shm::set_warning_hook;
 pub use tf::TfBuffer;
 use thiserror::Error;
@@ -53,6 +53,8 @@ use transport::RawSample;
 pub const ROUTER_ENV: &str = "ROSZ_ROUTER";
 /// 环境变量: 只接受连入的 peer 模式所用的网卡, 参数未给时用, 见 [`Session::open_with`]
 pub const PEER_INTERFACE_ENV: &str = "ROSZ_PEER_INTERFACE";
+/// 环境变量: Zenoh 会话级命名空间前缀 (用于多机器人隔离), 参数未给时用, 见 [`Session::open_with`]
+pub const NAMESPACE_ENV: &str = "ROSZ_NAMESPACE";
 
 #[derive(Debug, Error)]
 pub enum Error {

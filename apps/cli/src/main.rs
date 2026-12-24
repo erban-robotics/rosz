@@ -39,6 +39,9 @@ struct Cli {
     /// ROS domain (未给时取 ROS_DOMAIN_ID, 默认 0)
     #[arg(long, global = true)]
     domain: Option<u32>,
+    /// Zenoh 会话级命名空间前缀, 如 NAWA2D11CE21003 (未给时取环境变量 ROSZ_NAMESPACE)
+    #[arg(long, global = true)]
+    namespace: Option<String>,
     /// 追加 .msg 目录 (内含 <包>/msg/<类型>.msg), 可多次给出
     #[arg(long = "msg-dir", global = true)]
     msg_dirs: Vec<PathBuf>,
@@ -249,7 +252,15 @@ async fn run(mut cli: Cli, output: Output) -> Result<ExitCode, Failure> {
     for dir in &cli.msg_dirs {
         registry.add_dir(dir).map_err(|e| Failure::usage("msg_dir", e.to_string()))?;
     }
-    let session = Session::open(cli.router.as_deref(), cli.domain, registry).await?;
+    let session = Session::open_with(
+        rosz_access::DEFAULT_NODE_NAME,
+        cli.router.as_deref(),
+        cli.domain,
+        registry,
+        None,
+        cli.namespace.as_deref(),
+    )
+    .await?;
     match cli.command {
         Command::Topics { no_rate } => topics::run(&session, output, !no_rate).await,
         Command::Echo { topic, count, timeout } => echo(&session, output, &topic, count, seconds(timeout)).await,
