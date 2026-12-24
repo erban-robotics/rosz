@@ -8,7 +8,7 @@ use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, mpsc};
 use crate::cache::Caches;
 use crate::tf::TfBuffer;
 use crate::transport::{self, Endpoint, Qos, RawSample, RawSubscriber, Transport};
-use crate::{Error, LoadError, Message, ROUTER_ENV, Registry, TopicInfo, candidates, peer};
+use crate::{Error, LoadError, Message, NAMESPACE_ENV, ROUTER_ENV, Registry, TopicInfo, candidates, peer};
 
 /// 未指定时会话在 ROS 图里的节点名
 pub const DEFAULT_NODE_NAME: &str = "rosz";
@@ -30,6 +30,30 @@ pub fn resolve_router(router: Option<&str>) -> Result<String, Error> {
     } else {
         format!("tcp/{raw}:{DEFAULT_ROUTER_PORT}")
     })
+}
+
+/// 命名空间前缀: 参数优先, 其次环境变量 `ROSZ_NAMESPACE`. 没有或为空即不设前缀, 所以参数给空串可以不理会环境变量.
+pub fn resolve_namespace(namespace: Option<&str>) -> Option<String> {
+    let from_env = env::var(NAMESPACE_ENV).ok();
+    namespace.or(from_env.as_deref()).map(str::trim).filter(|s| !s.is_empty()).map(Into::into)
+}
+
+/// 校验 Zenoh 会话命名空间前缀: 须为合法的无通配符 key expression, 首尾无 `/`, 不含空段或 `@` 系统保留段.
+fn check_namespace(namespace: &str) -> Result<(), Error> {
+    let bad_segment = namespace.starts_with('/')
+        || namespace.ends_with('/')
+        || namespace.split('/').any(|s| s.is_empty() || s.starts_with('@'));
+    if bad_segment {
+        return Err(Error::InvalidArgument(format!(
+            "命名空间 {namespace:?} 不合法: 首尾不能有 `/`, 不能含空段或 `@` 开头的保留段"
+        )));
+    }
+    let key = zenoh::key_expr::KeyExpr::try_from(namespace)
+        .map_err(|e| Error::InvalidArgument(format!("命名空间 {namespace:?} 不合法: {e}")))?;
+    if key.is_wild() {
+        return Err(Error::InvalidArgument(format!("命名空间 {namespace:?} 不合法: 不能含通配符")));
+    }
+    Ok(())
 }
 
 /// 按 ROS 节点名规则 (rmw 的 `rmw_validate_node_name`) 校验.
@@ -94,11 +118,12 @@ impl Session {
         domain: Option<u32>,
         registry: Registry,
     ) -> Result<Session, Error> {
-        Session::open_with(node_name, router, domain, registry, None).await
+        Session::open_with(node_name, router, domain, registry, None, None).await
     }
 
-    /// 同 [`Session::open_as`], 另指定只接受连入的 peer 模式所用的网卡: 监听与连 router 都只经它, 同机的 peer 直连进来,
-    /// 大消息走共享内存, 而本会话不主动连别的地址. 未给时取环境变量 `ROSZ_PEER_INTERFACE`, 没有或为空为 client.
+    /// 同 [`Session::open_as`], 另指定只接受连入的 peer 模式所用的网卡与 Zenoh 会话级命名空间前缀:
+    /// 网卡监听与连 router 都只经它, 同机的 peer 直连进来, 大消息走共享内存, 而本会话不主动连别的地址.
+    /// 未给时分别取环境变量 `ROSZ_PEER_INTERFACE` 与 `ROSZ_NAMESPACE`, 没有或为空为不启用 (传 `Some("")` 可忽略环境变量).
     ///
     /// 网卡用不了或限时内连不上 router 为 [`Error::Connect`], 不退回 client. memlock 不是 unlimited 时告警并改走 TCP.
     pub async fn open_with(
@@ -107,12 +132,17 @@ impl Session {
         domain: Option<u32>,
         registry: Registry,
         peer_interface: Option<&str>,
+        namespace: Option<&str>,
     ) -> Result<Session, Error> {
         check_node_name(node_name)?;
         let peer_interface = peer::resolve_interface(peer_interface);
+        let namespace = resolve_namespace(namespace);
+        if let Some(ns) = namespace.as_deref() {
+            check_namespace(ns)?;
+        }
         let endpoint = resolve_router(router)?;
         let domain = domain.or_else(|| env::var("ROS_DOMAIN_ID").ok()?.parse().ok()).unwrap_or(0);
-        let transport = Transport::open(endpoint.clone(), domain, node_name.into(), peer_interface)
+        let transport = Transport::open(endpoint.clone(), domain, node_name.into(), peer_interface, namespace)
             .await
             .map_err(|source| Error::Connect { router: endpoint, source })?;
         let registry = RwLock::new(Arc::new(registry));

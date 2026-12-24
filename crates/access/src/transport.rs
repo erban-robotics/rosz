@@ -282,19 +282,27 @@ impl Transport {
 
     /// 连 router (`tcp/host:port`), 声明节点 token, 并完成首轮图发现. `node_name` 由调用方校验过.
     /// 给了 `peer_interface` 为只接受连入的 peer 模式 (见 [`peer`]), 否则为 client.
+    /// 给了 `namespace` 则写入 Zenoh 会话顶层 `namespace` 配置.
     /// hiroz 的建立是同步阻塞的, 放到阻塞线程池里做.
     pub async fn open(
         endpoint: String,
         domain: u32,
         node_name: String,
         peer_interface: Option<String>,
+        namespace: Option<String>,
     ) -> Result<Transport, zenoh::Error> {
         let Some(interface) = peer_interface else {
-            return blocking(move || Self::open_blocking(Self::client_config(&endpoint)?, domain, &node_name)).await;
+            return blocking(move || {
+                let mut config = Self::client_config(&endpoint)?;
+                Self::apply_namespace(&mut config, namespace.as_deref())?;
+                Self::open_blocking(config, domain, &node_name)
+            })
+            .await;
         };
         blocking(move || {
             let uses_shm = peer::can_use_shared_memory();
-            let config = peer::config(&endpoint, &interface, uses_shm)?;
+            let mut config = peer::config(&endpoint, &interface, uses_shm)?;
+            Self::apply_namespace(&mut config, namespace.as_deref())?;
             let transport = Self::open_blocking(config, domain, &node_name)?;
             let session = transport.node().session();
             peer::check_opened(session, &interface)?;
@@ -313,6 +321,13 @@ impl Transport {
         config.insert_json5("connect/endpoints", &format!("[\"{endpoint}\"]"))?;
         config.insert_json5("scouting/multicast/enabled", "false")?;
         Ok(config)
+    }
+
+    fn apply_namespace(config: &mut zenoh::Config, namespace: Option<&str>) -> Result<(), zenoh::Error> {
+        if let Some(ns) = namespace {
+            config.insert_json5("namespace", &serde_json::to_string(ns)?)?;
+        }
+        Ok(())
     }
 
     fn open_blocking(config: zenoh::Config, domain: u32, node_name: &str) -> Result<Transport, zenoh::Error> {

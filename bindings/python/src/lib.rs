@@ -60,9 +60,10 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
 /// 连 Zenoh router. `router` 未给时取环境变量 `ROSZ_ROUTER`; `msg_dirs` 为追加的 `.msg` / `.srv` / `.action` 目录.
 /// `node_name` 为会话在 ROS 图里的节点名, 不合 ROS 节点名规则时不连接, 抛 ValueError.
 /// `peer_interface` 为只接受连入的 peer 模式所用的网卡, 未给时取环境变量 `ROSZ_PEER_INTERFACE`, 没有或为空为 client.
+/// `namespace` 为 Zenoh 会话级命名空间前缀, 未给时取环境变量 `ROSZ_NAMESPACE`, 没有或为空不设前缀 (传 `""` 可忽略环境变量).
 /// 网卡用不了或限时内连不上 router 抛 ConnectionError, 不退回 client.
 #[pyfunction]
-#[pyo3(signature = (router=None, domain=None, msg_dirs=None, node_name="rosz", peer_interface=None))]
+#[pyo3(signature = (router=None, domain=None, msg_dirs=None, node_name="rosz", peer_interface=None, namespace=None))]
 fn connect(
     py: Python<'_>,
     router: Option<String>,
@@ -70,6 +71,7 @@ fn connect(
     msg_dirs: Option<Vec<String>>,
     node_name: &str,
     peer_interface: Option<String>,
+    namespace: Option<String>,
 ) -> PyResult<Session> {
     callback::start_log_thread(py)?;
     let mut registry = Registry::builtin();
@@ -77,8 +79,15 @@ fn connect(
     message::load_msg_dirs(&msg_dirs, || msg_dirs.iter().try_for_each(|dir| registry.add_dir(dir).map(drop)))?;
     let node_name = node_name.to_owned();
     let open = async move {
-        rosz_access::Session::open_with(&node_name, router.as_deref(), domain, registry, peer_interface.as_deref())
-            .await
+        rosz_access::Session::open_with(
+            &node_name,
+            router.as_deref(),
+            domain,
+            registry,
+            peer_interface.as_deref(),
+            namespace.as_deref(),
+        )
+        .await
     };
     Ok(Session { inner: block_on(py, open)? })
 }
@@ -88,7 +97,7 @@ fn connect(
 static SHARED: tokio::sync::Mutex<Option<rosz_access::Session>> = tokio::sync::Mutex::const_new(None);
 
 /// 本进程唯一的共享会话: 首次调用时连接 (router 取环境变量 `ROSZ_ROUTER`, 节点名取 `ROSZ_NODE_NAME`, 未设或为空则为 `rosz`,
-/// `ROSZ_PEER_INTERFACE` 同 [`connect`]), 之后都返回同一个, 再改环境变量不起作用. 连不上抛异常, 下次调用重连.
+/// `ROSZ_PEER_INTERFACE` 与 `ROSZ_NAMESPACE` 同 [`connect`]), 之后都返回同一个, 再改环境变量不起作用. 连不上抛异常, 下次调用重连.
 /// 使用方不关, 进程退出时自动关. 自定义类型用 `session.add_msg_dirs()` 追加.
 #[pyfunction]
 fn shared(py: Python<'_>) -> PyResult<&Py<Session>> {
