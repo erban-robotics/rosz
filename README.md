@@ -202,7 +202,7 @@ rosz view --no-open --listen 192.168.1.10 --port 7450 --layout layout.json   # �
 
 后端与前端之间为 `foxglove.websocket.v1` 的子集 (见 `apps/view/src/protocol.rs`): 后端只转原始 CDR 不解码, 数据帧带后端 PC 时钟的接收时间, 前端以它为接收时刻; 解码与渲染在前端 (共享 UI 包 rosz-ui + rosz-wasm).
 
-背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像不挡在小消息前面. `MarkerArray` 到前端后再排队限速解码 (`apps/view/web/src/paced.ts`), 至多占主线程约一半, 每路积压超过 0.3 秒丢最旧的, 计入同一提示.
+背压 (前端处理不过来时, 见 `apps/view/src/outbox.rs`): 每个订阅一个发送队列. `CompressedImage` `Image` `PointCloud2` `LaserScan` `CompressedVideo` 每路只留最新一条, 连接待发字节低于 4 MB 才入队 (降帧, 不通知); `OccupancyGrid` 也排在低优先级并只留最新一条 (不通知), 但空队列时无条件入队, 保证只发一次的 `transient_local` 地图必达; 其余话题各留约 1 秒, 满了丢最旧的并发 "已丢 N 条" (`status` 帧附 `subscriptionId` 与 `dropped`), 前端记一次不连续并在顶上提示累计条数. 先发小消息再发大消息, 图像和代价地图不挡在小消息前面. `MarkerArray` 到前端后再排队限速解码 (`apps/view/web/src/paced.ts`), 至多占主线程约一半, 每路积压超过 0.3 秒丢最旧的, 计入同一提示.
 
 ## transient_local 的历史
 
