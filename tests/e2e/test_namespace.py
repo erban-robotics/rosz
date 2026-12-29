@@ -227,6 +227,35 @@ while True:
             proc.kill()
 
 
+def test_rosz_peer_to_peer_with_namespace():
+    # 两个同样开启 peer_interface 的 rosz 会话经 gossip 发现并直连, 同 namespace 互通, 异 namespace 隔离
+    iface, ip = _pick_non_loopback_iface()
+    router_port = os.environ["ROSZ_ROUTER"].rsplit(":", 1)[1]
+    router_endpoint = f"tcp/{ip}:{router_port}"
+    pub_a = rosz.connect(router=router_endpoint, peer_interface=iface, namespace=NS_A, node_name="ns_rosz_pub_a")
+    sub_a = rosz.connect(router=router_endpoint, peer_interface=iface, namespace=NS_A, node_name="ns_rosz_sub_a")
+    sub_b = rosz.connect(router=router_endpoint, peer_interface=iface, namespace=NS_B, node_name="ns_rosz_sub_b")
+    try:
+        publisher = pub_a.create_publisher("std_msgs/msg/String", "/ns_rosz_p2p", 10)
+        deadline = time.monotonic() + 5.0
+        while "/ns_rosz_p2p" not in _topic_names(sub_a) and time.monotonic() < deadline:
+            publisher.publish({"data": "p2p_from_a"})
+            time.sleep(0.1)
+        assert "/ns_rosz_p2p" in _topic_names(sub_a)
+        cache_a = sub_a.cache("/ns_rosz_p2p", depth=1)
+        deadline = time.monotonic() + 5.0
+        while cache_a.latest() is None and time.monotonic() < deadline:
+            publisher.publish({"data": "p2p_from_a"})
+            time.sleep(0.1)
+        assert cache_a.latest() is not None
+        assert cache_a.latest().value.data == "p2p_from_a"
+        assert "/ns_rosz_p2p" not in _topic_names(sub_b)
+    finally:
+        sub_b.close()
+        sub_a.close()
+        pub_a.close()
+
+
 @pytest.mark.parametrize("bad", ["bad/*/ns", "/leading", "trailing/", "a//b", "@ros2_lv", "foo/@adv"])
 def test_invalid_namespace_rejected(bad):
     with pytest.raises(ValueError):

@@ -59,7 +59,7 @@ pub(crate) fn to_py_err(py: Python<'_>, error: Error) -> PyErr {
 
 /// 连 Zenoh router. `router` 未给时取环境变量 `ROSZ_ROUTER`; `msg_dirs` 为追加的 `.msg` / `.srv` / `.action` 目录.
 /// `node_name` 为会话在 ROS 图里的节点名, 不合 ROS 节点名规则时不连接, 抛 ValueError.
-/// `peer_interface` 为只接受连入的 peer 模式所用的网卡, 未给时取环境变量 `ROSZ_PEER_INTERFACE`, 没有或为空为 client.
+/// `peer_interface` 为绑定指定网卡的 peer 模式所用的网卡, 未给时取环境变量 `ROSZ_PEER_INTERFACE`, 没有或为空为 client.
 /// `namespace` 为 Zenoh 会话级命名空间前缀, 未给时取环境变量 `ROSZ_NAMESPACE`, 没有或为空不设前缀 (传 `""` 可忽略环境变量).
 /// 网卡用不了或限时内连不上 router 抛 ConnectionError, 不退回 client.
 #[pyfunction]
@@ -273,6 +273,22 @@ impl Session {
     #[pyo3(signature = (topic, depth=1))]
     fn cache(&self, py: Python<'_>, topic: String, depth: usize) -> PyResult<cache::Cache> {
         cache::open(py, self, topic, depth)
+    }
+
+    /// 显式关闭底层 Zenoh 会话并释放对端连接; 可幂等重复调用.
+    fn close(&self, py: Python<'_>) -> PyResult<()> {
+        let session = self.inner.clone();
+        block_on(py, async move { session.close().await })?;
+        Ok(())
+    }
+
+    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    #[pyo3(signature = (*_args))]
+    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<()> {
+        self.close(py)
     }
 
     fn __repr__(&self) -> String {
