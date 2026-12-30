@@ -33,21 +33,20 @@
 
 每个会话在 ROS 图里是一个节点 (根命名空间), 默认叫 `rosz`. Python 用 `connect(node_name="...")` 设, `shared()` 取环境变量 `ROSZ_NODE_NAME` (未设或为空为 `rosz`, `connect` 不看它), Rust 用 `Session::open_as`; 命令行与查看器固定为 `rosz`. 名字须合 ROS 节点名规则 (字母, 数字, 下划线, 不以数字开头, 至多 255 个字符), 不合的在连 router 之前报错 (Python 为 ValueError). 不查重名: 同名会话收发不受影响, 但 `ros2 node info`, `ros2 action info` 等按节点名查询的工具分不清它们, 同一 domain 里有多个会话时各取一个名字.
 
-### 同机大消息走共享内存 (只接受连入的 peer)
+### 同机大消息走共享内存 (绑定网卡的 peer 模式)
 
-默认的 client 只连 router, 图像这类大消息都经 router 走 TCP. 同机收发大图像可以改用只接受连入的 peer 模式: 同机的 peer 直连进来, 走共享内存, 而本会话除 router 外不主动连任何地址, 不会连到网卡以外的程序.
+默认的 client 只连 router, 图像这类大消息都经 router 走 TCP. 同机或机器人内网收发大消息可以改用绑定指定网卡的 peer 模式: 配合会话级 `namespace` 隔离多车, 经 router gossip 发现同 namespace 对端并主动直连, 同机可走共享内存 (不再经 router 转发).
 
 ```python
 session = rosz.connect(peer_interface="eth0")   # 参数优先, 其次环境变量 ROSZ_PEER_INTERFACE; 没有或为空为 client
 ```
 
-Rust 用 `Session::open_with`. `shared()`, 命令行与查看器只看环境变量. 监听与连 router 都只经这个网卡. 不读 `ZENOH_SESSION_CONFIG_URI`, 但 `ZENOH_CONFIG_OVERRIDE` 仍会叠加上来, 能改掉这些限制.
+Rust 用 `Session::open_with`. `shared()`, 命令行与查看器只看环境变量. 监听与连 router 都只经这个网卡, 并关闭 `gossip.multihop`, 启用 `autoconnect: { peer: ["peer"] }` 与 `autoconnect_strategy: { peer: { peer: "always" } }`. 不读 `ZENOH_SESSION_CONFIG_URI`, 但 `ZENOH_CONFIG_OVERRIDE` 仍会叠加上来, 能改掉这些限制.
 
 - 只支持 Linux. 网卡要存在, 已启用, 有 IPv4, 而且 router 要能经它到达. 不满足, 或 5 s 内连不上 router 时, 抛 `ConnectionError` (Rust 为 `Error::Connect`), 不退回 client. 网卡地址在进程里只查一次, 换地址后要重启进程.
 - 要走共享内存, 两端须同一用户, 共用 `/dev/shm` (容器用 `ipc: host`), 都开着共享内存, memlock 都不限. 本端的 memlock 不是 unlimited 时告警, 关掉共享内存, 走 TCP. 同机的 peer 直连进来但没协商成共享内存时也告警 (每个 peer 一次).
 - 协商成了 (zenoh 的 `is_shm` 为 true) 也不证明收得到图像: 收端 memlock 不够时, zenoh 1.9 会丢掉消息, 不报错也没有日志. 收到的内容照样要检查.
-- 两个都用本模式的 rosz 不会互相直连, 之间经 router 走 TCP.
-- 对端 peer 若用 Zenoh 1.10 默认 `autoconnect_strategy: greater-zid`, 对端 ZID 小于 rosz 时双方互等不会建立直连; 须在对端配 `scouting/gossip/autoconnect_strategy: { peer: { peer: "always" } }`.
+- 两个都用本模式的 rosz 会话在同 namespace 下会经 gossip 发现并主动建立直连, 无需经过 router 转发大流量; 跨机器人隔离靠 `namespace` 承担.
 - 要靠 router 互相发现: router 停着时已有的直连不断, 但不能新建直连. peer 的话题要等它连进来才看得到, 所以建会话时多等 0.5 s, 更晚连进来的随后出现.
 - 与 rosz 共用 `/dev/shm` 的程序, zenoh 都不要高于 1.9.0 (rmw_zenoh_cpp 0.2.11 是 1.8.0). 0.2.13 (zenoh 1.10.1) 直连 rosz 并走共享内存时出现过坏数据.
 - 只给收发大消息的会话用. 控制类的服务与 action server 仍用 client; 容器里设了 `ROSZ_PEER_INTERFACE` 时, 给它们传 `peer_interface=""`.

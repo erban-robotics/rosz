@@ -1,7 +1,8 @@
-//! 只接受连入的 peer 模式: 同机的对端直连本会话, 大消息走共享内存 (SHM), 而本会话除 router 外不主动连任何地址.
+//! 绑定内网网卡的 peer 模式: 同网段对端直连本会话 (同机大消息走共享内存 SHM), 配合会话级 `namespace` 隔离多车.
 //!
-//! 监听与连 router 都绑网卡. gossip 照开, 好让对端知道本会话的地址, 但关掉 autoconnect: zenoh 连 gossip 得知的地址时不带网卡,
-//! 只绑监听拦不住它经别的网卡连出去. 条件不满足一律报错, 不退回别的模式.
+//! 监听与连 router 都绑指定网卡, 且 `gossip.multihop: false`, 所以经 router gossip 广播出来的地址
+//! 只包含本机与目标内网地址; 启用 `autoconnect: { peer: ["peer"] }` 与 `autoconnect_strategy: { peer: { peer: "always" } }`,
+//! 让两个同样启用 `peer_interface` 的 rosz 会话以及 rmw_zenoh / hiroz 都能稳定建立直连. 条件不满足一律报错, 不退回别的模式.
 
 use std::env;
 use std::time::Duration;
@@ -46,7 +47,8 @@ pub(crate) fn config(router: &str, interface: &str, shared_memory: bool) -> Resu
         ("scouting/multicast/enabled", "false".into()),
         ("scouting/gossip/enabled", "true".into()),
         ("scouting/gossip/multihop", "false".into()),
-        ("scouting/gossip/autoconnect", "{ peer: [] }".into()),
+        ("scouting/gossip/autoconnect", "{ peer: [\"peer\"] }".into()),
+        ("scouting/gossip/autoconnect_strategy", "{ peer: { peer: \"always\" } }".into()),
         ("transport/shared_memory/enabled", shared_memory.to_string()),
     ] {
         config.insert_json5(key, &value)?;
